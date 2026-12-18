@@ -48,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           anonymous_config="$(mktemp -d)"
+          printf '%s\n' '{"auths":{"ghcr.io":{}}}' > "$anonymous_config/config.json"
           trap 'docker rm -f monitor-smoke >/dev/null 2>&1 || true; rm -r "$anonymous_config"' EXIT
           for platform in linux/amd64 linux/arm64/v8; do
             docker --config "$anonymous_config" pull --platform "$platform" "$IMAGE:$VERSION"
@@ -57,8 +58,11 @@ jobs:
               -e MIHOMO_SECRET_FILE=/tmp/test-secret \
               -e WEB_PASSWORD_FILE=/tmp/test-secret \
               "$IMAGE:$VERSION" sh -ec 'printf test > /tmp/test-secret; exec python -S /app/app.py'
-            curl --fail --silent --show-error --retry 15 --retry-connrefused \
-              --retry-delay 1 --max-time 2 http://127.0.0.1:8127/health
+            if ! curl --fail --silent --show-error --retry 20 --retry-all-errors \
+                --retry-delay 1 --max-time 2 http://127.0.0.1:8127/health; then
+              docker logs monitor-smoke
+              exit 1
+            fi
             docker rm -f monitor-smoke
           done
       - name: Update latest

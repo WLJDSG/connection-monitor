@@ -54,7 +54,7 @@ Mihomo 页按主路由的在线设备快照记录 IP 与设备的归属时间。
 
 ## 从 GHCR 启动
 
-镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.1`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
+镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.2`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
 
 ```sh
 git clone https://github.com/WLJDSG/connection-monitor.git
