@@ -54,10 +54,9 @@ Mihomo 页按主路由的在线设备快照记录 IP 与设备的归属时间。
 
 ## 从 GHCR 启动
 
-镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.0`。镜像包为私有，拉取账号需要拥有包的读取权限。使用该账号的 GitHub classic token（带 `read:packages`）登录：
+镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.0`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。
 
 ```sh
-printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_USERNAME" --password-stdin
 git clone https://github.com/WLJDSG/connection-monitor.git
 cd connection-monitor
 cp .env.example .env
