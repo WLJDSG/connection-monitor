@@ -85,6 +85,7 @@ canvas{display:block;position:absolute;inset:0;width:100%;height:100%;touch-acti
 .rank-label{display:grid;width:100%;align-items:center;grid-template-columns:34px minmax(0,1fr) auto;column-gap:11px;row-gap:6px;background:none;text-align:left;padding:9px 0;font-size:13px}
 .rank-label span,td,td button,td small,.app-node span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rank-label strong,.app-node strong{font-weight:560;white-space:nowrap}
+.rank-attribution{display:block;font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis}
 .badge{display:grid;place-items:center;grid-row:span 2;width:33px;height:33px;border-radius:10px;font-size:14px;font-weight:650;color:var(--violet);background:var(--tint)}
 .badge[data-tone="1"]{color:var(--up);background:var(--success)}
 .badge[data-tone="2"]{color:#ff8b99;background:#f35a7b21}

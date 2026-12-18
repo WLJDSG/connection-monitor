@@ -27,6 +27,13 @@ def normalize_ip(value):
     return str(getattr(address, "ipv4_mapped", None) or address)
 
 
+def device_name(value, mac=""):
+    name = str(value or "").strip()
+    if name in ("*", "-") or (mac and name.lower() == mac) or normalize_ip(name):
+        return ""
+    return name[:128]
+
+
 def save(db, claims, now, retention):
     """Record an authoritative snapshot. Conflicting claims leave no active owner."""
     by_ip = defaultdict(dict)
@@ -41,7 +48,7 @@ def save(db, claims, now, retention):
         claim = pending.get(ip)
         if claim and claim[0] == device and 0 <= now - last <= MAX_GAP:
             db.execute("""
-                UPDATE device_identity_intervals SET last_seen = ?, label = ?
+                UPDATE device_identity_intervals SET last_seen = ?, label = coalesce(nullif(?, ''), label)
                 WHERE ip = ? AND first_seen = ?
             """, (now, claim[1], ip, first))
             del pending[ip]
@@ -62,16 +69,22 @@ class IdentityLookup:
     def __init__(self, db, now):
         self.now = now
         self.history = defaultdict(list)
-        self.labels = {}
+        self.addresses = {}
+        self.names = {}
         latest_labels = {}
+        latest_names = {}
         for ip, first, last, device, label, current in db.execute("""
             SELECT ip, first_seen, last_seen, device, label, current
             FROM device_identity_intervals ORDER BY ip, first_seen
         """):
             self.history[ip].append((first, last, device, current))
             if last >= latest_labels.get(device, -1):
-                self.labels[device] = label or ip
+                self.addresses[device] = ip
                 latest_labels[device] = last
+            name = device_name(label)
+            if name and last >= latest_names.get(device, -1):
+                self.names[device] = name
+                latest_names[device] = last
         self.starts = {ip: [entry[0] for entry in rows] for ip, rows in self.history.items()}
 
     def interval_at(self, source, stamp):
@@ -102,5 +115,5 @@ class IdentityLookup:
 
     def aliases(self, static):
         # A manually named IP cannot stand in for a device outside its observed ownership interval.
-        return {**{key: label for key, label in static.items() if normalize_ip(key) not in self.history},
-                **self.labels}
+        return {**self.addresses, **self.names,
+                **{key: label for key, label in static.items() if normalize_ip(key) not in self.history}}

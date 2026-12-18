@@ -42,7 +42,7 @@ sudo install -d -m 2750 -o "$(id -u)" -g 65532 data/credentials/miwifi
 
 Mihomo 页按主路由的在线设备快照记录 IP 与设备的归属时间。实时连接可显示刚采到的设备名，历史连接只按其开始时间匹配已观测的归属。设备排行和应用流量的设备筛选只在整分钟归属明确时分到对应设备；采集前、采集中断、IP 换机过渡或有冲突的时间段保留原 IP。Mihomo 内核连接单独显示，不匹配客户端设备。
 
-`DEVICE_ALIASES` 可给没有主路由归属记录的 IP 补充手工名称，例如固定地址的基础设施。主路由设备的名称以当时观测到的设备身份为依据，后续统计按设备身份区分相同 IP 的不同设备。Mihomo 与主路由的流量仍分别统计。
+`DEVICE_ALIASES` 可给固定 IP 配置手工名称，也可用面板 API 返回的 `@router:…` 设备标识为已关联设备设置别名。设备标识跟随设备，IP 变更后仍沿用别名。排行对已有归属但没有名称的设备显示「未命名设备」，对缺少归属证据的 IP 流量显示「归属未确认」。Mihomo 与主路由的流量仍分别统计。
 
 ## 统计口径
 
@@ -54,7 +54,7 @@ Mihomo 页按主路由的在线设备快照记录 IP 与设备的归属时间。
 
 ## 从 GHCR 启动
 
-镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.2`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
+镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.3`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
 
 ```sh
 git clone https://github.com/WLJDSG/connection-monitor.git

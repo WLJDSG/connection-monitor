@@ -46,7 +46,8 @@ def rows(payload, identities=None):
             ip = next((item for item in ips if isinstance(item, str) and item), "")
         known_label, known_ip = (identities or {}).get(mac, ("", ""))
         ip = ip or known_ip
-        yield mac, str(known_label or device.get("devname") or ip or mac)[:128], ip[:128], *map(int, counts)
+        name = known_label or device_identity.device_name(device.get("devname"), mac)
+        yield mac, name or ip or mac, ip[:128], *map(int, counts)
 
 
 def store(db, payload, now, retention, identities=None, claims=None):
@@ -114,9 +115,8 @@ def read_identities(opener, token):
         mac = str(device.get("mac", "")).lower()
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
             continue
-        label = str(device.get("name") or device.get("oname") or "").strip()[:128]
-        if label.lower() == mac:
-            label = ""
+        label = (device_identity.device_name(device.get("name"), mac)
+                 or device_identity.device_name(device.get("oname"), mac))
         addresses = device.get("ip") or []
         active = [entry["ip"] for entry in addresses if isinstance(entry, dict)
                   and entry.get("active") in (1, "1") and isinstance(entry.get("ip"), str) and entry["ip"]]

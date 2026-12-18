@@ -479,6 +479,12 @@ def dashboard(query):
                 FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1
                 ORDER BY sum(upload+download) DESC, label LIMIT 6
             """, (start_bucket, end_bucket))]
+        for row in rankings["device"]:
+            key = row["label"]
+            if key in lookup.addresses and key not in lookup.names and key not in ALIASES:
+                row["attribution"] = "未命名设备"
+            elif key not in aliases and device_identity.normalize_ip(key):
+                row["attribution"] = "归属未确认"
         app_where = "minute >= ? AND minute < ?"
         app_params = [start_bucket, end_bucket]
         if device:

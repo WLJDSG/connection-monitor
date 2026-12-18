@@ -161,8 +161,12 @@ function renderRanks() {
     const badge = element("span", Array.from(label)[0]?.toUpperCase() || "?", "badge");
     badge.setAttribute("aria-hidden","true");
     badge.dataset.tone = String(index%5);
-    button.append(badge,element("span", label), element("strong", bytes(row.upload + row.download)));
-    button.title = label + (router ? " · 查看设备" : isApplication ? " · 查看应用用量与连接" : " · 筛选连接");
+    const caption = element("span", label);
+    if (!router && state.rank === "device" && row.attribution) {
+      caption.append(element("small", row.attribution, "rank-attribution"));
+    }
+    button.append(badge, caption, element("strong", bytes(row.upload + row.download)));
+    button.title = [label, row.attribution, router ? "查看设备" : isApplication ? "查看应用用量与连接" : "筛选连接"].filter(Boolean).join(" · ");
     if (isApplication) {
       button.setAttribute("aria-controls", "app-detail");
       button.classList.toggle("rank-selected", state.application === row.label);

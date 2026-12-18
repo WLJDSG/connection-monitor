@@ -68,6 +68,36 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(sum(b["download"] for b in router["timeline"]), 120)
         self.assertEqual(app.dashboard({})["totals"]["download"], 0)
 
+    def test_rank_uses_device_alias_without_reassigning_old_ip_traffic(self):
+        source = "192.0.2.2"
+        first, second = "@router:first", "@router:second"
+        minute = 1999995000
+        with self.db:
+            self.db.executemany("INSERT INTO device_identity_intervals VALUES (?, ?, ?, ?, ?, ?)", [
+                (source, minute, minute + 70, first, "*", 0),
+                (source, minute + 75, minute + 185, second, "Tablet", 1),
+            ])
+            self.db.executemany("INSERT INTO traffic VALUES (?, ?, 'DIRECT', 0, ?)", [
+                (minute - 60, source, 200), (minute, source, 30),
+                (minute + 60, source, 10), (minute + 120, source, 40),
+            ])
+        with patch.dict(app.ALIASES, {source: "Fixed IP label", first: "Laptop"}):
+            result = app.dashboard({})
+        rows = {row["label"]: row for row in result["rankings"]["device"]}
+        self.assertEqual(result["aliases"][first], "Laptop")
+        self.assertEqual(result["aliases"][second], "Tablet")
+        self.assertNotIn(source, result["aliases"])
+        self.assertEqual(rows[source]["attribution"], "归属未确认")
+        self.assertEqual([rows[key]["download"] for key in (source, first, second)], [210, 30, 40])
+        self.assertEqual(result["totals"]["download"], 280)
+
+    def test_router_placeholder_uses_original_name(self):
+        payload = '{"code":0,"list":[{"mac":"00:00:00:00:00:01","name":"*",'
+        payload += '"oname":"Laptop","ip":[{"active":1,"ip":"192.0.2.2"}]}]}'
+        with patch.object(main_router, "fetch", return_value=payload):
+            _, claims = main_router.read_identities(None, "")
+        self.assertEqual([(ip, label) for ip, _, label in claims], [("192.0.2.2", "Laptop")])
+
 
 if __name__ == "__main__":
     unittest.main()
