@@ -1,0 +1,8 @@
+*
+!app.py
+!services.py
+!main_router.py
+!miwifi_auth.py
+!web/
+!web/**
+!device_identity.py

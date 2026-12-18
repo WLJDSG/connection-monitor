@@ -1,0 +1,594 @@
+import base64
+import hmac
+import json
+import logging
+import os
+import sqlite3
+import ssl
+import threading
+import time
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+import device_identity
+import main_router
+from services import identify
+
+BASE = Path(__file__).parent
+DB = Path(os.getenv("DATA_DIR", "/data")) / "traffic.sqlite3"
+INTERVAL = max(0.5, float(os.getenv("POLL_SECONDS", "1")))
+RETENTION = max(1, min(90, int(os.getenv("RETENTION_DAYS", "14"))))
+API = os.environ["MIHOMO_URL"].rstrip("/")
+ALIASES = json.loads(os.getenv("DEVICE_ALIASES") or "{}")
+DEVICE_TYPES = json.loads(os.getenv("DEVICE_TYPES") or "{}")
+INTERNAL = "@mihomo"
+UNKNOWN = "未知"
+UNIDENTIFIED_APP = "@unidentified"
+ALIASES.update({INTERNAL: "Mihomo 内核", UNKNOWN: "来源未记录"})
+DEVICE_TYPES[INTERNAL] = "路由器内部流量"
+STATUS = {"last_ok": None, "error": None}
+ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def secret(name):
+    value = Path(os.environ[name]).read_text().strip()
+    if not value:
+        raise ValueError(f"{name} is empty")
+    return value
+
+
+def service_label(domain, ip, port, process, inbound):
+    return identify(domain, ip, port, process, inbound)[0]
+
+
+def connect():
+    connection = sqlite3.connect(DB, timeout=6)
+    connection.execute('PRAGMA cache_size=-512')
+    connection.row_factory = sqlite3.Row
+    connection.create_function("service_label", 5, service_label, deterministic=True)
+    return connection
+
+
+def initialize():
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    with closing(connect()) as db:
+        db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS connections (
+                id TEXT PRIMARY KEY, started REAL NOT NULL, first_seen REAL NOT NULL,
+                last_seen REAL NOT NULL, ended REAL, device TEXT NOT NULL,
+                source_port TEXT NOT NULL, domain TEXT NOT NULL, ip TEXT NOT NULL,
+                port TEXT NOT NULL, protocol TEXT NOT NULL, inbound TEXT NOT NULL,
+                node TEXT NOT NULL, chain TEXT NOT NULL, providers TEXT NOT NULL,
+                rule TEXT NOT NULL, process TEXT NOT NULL, upload INTEGER NOT NULL,
+                download INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS connections_seen ON connections(last_seen);
+            CREATE INDEX IF NOT EXISTS connections_active ON connections(ended);
+            CREATE TABLE IF NOT EXISTS closed_hours (
+                hour INTEGER NOT NULL, device TEXT NOT NULL, node TEXT NOT NULL, n INTEGER NOT NULL,
+                PRIMARY KEY (hour, device, node)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS traffic (
+                minute INTEGER NOT NULL, device TEXT NOT NULL, node TEXT NOT NULL,
+                upload INTEGER NOT NULL, download INTEGER NOT NULL,
+                PRIMARY KEY (minute, device, node)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS app_traffic (
+                minute INTEGER NOT NULL, application TEXT NOT NULL,
+                device TEXT NOT NULL, node TEXT NOT NULL,
+                upload INTEGER NOT NULL, download INTEGER NOT NULL,
+                PRIMARY KEY (minute, application, device, node)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS collection_metadata (
+                key TEXT PRIMARY KEY, value INTEGER NOT NULL
+            ) WITHOUT ROWID;
+        """)
+        db.executescript(main_router.SCHEMA)
+        db.executescript(device_identity.SCHEMA)
+        # Triggers keep the summary consistent with pruning and rare reopens,
+        # even if a previous collector version is started on this volume.
+        for action, ref, change in (("insert", "NEW", 1), ("delete", "OLD", -1),
+                                    ("update", "OLD", -1), ("update", "NEW", 1)):
+            db.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS hours_{action}_{ref} AFTER {action} ON connections
+                WHEN {ref}.ended IS NOT NULL
+                BEGIN
+                    INSERT INTO closed_hours VALUES (
+                        CAST({ref}.last_seen AS INTEGER)/3600*3600, {ref}.device, {ref}.node, {change}
+                    ) ON CONFLICT(hour, device, node) DO UPDATE SET n=n+excluded.n;
+                END
+            """)
+        with db:
+            if not db.execute("SELECT 1 FROM collection_metadata WHERE key='hours_ready'").fetchone():
+                db.execute("DELETE FROM closed_hours")
+                db.execute("""
+                    INSERT INTO closed_hours SELECT CAST(last_seen AS INTEGER)/3600*3600, device, node, count(*)
+                    FROM connections WHERE ended IS NOT NULL GROUP BY 1,2,3
+                """)
+                db.execute("INSERT INTO collection_metadata VALUES ('hours_ready',1)")
+
+        with db:
+            if db.execute("SELECT 1 FROM collection_metadata WHERE key='inner_migrated'").fetchone():
+                return
+            former = db.execute("""
+                SELECT count(*) AS total,
+                       count(CASE WHEN lower(inbound) = 'inner' THEN 1 END) AS internal
+                FROM connections WHERE device = ?
+            """, (UNKNOWN,)).fetchone()
+            if former["total"] and former["total"] == former["internal"]:
+                db.execute("""
+                    INSERT INTO traffic (minute, device, node, upload, download)
+                    SELECT minute, ?, node, upload, download FROM traffic WHERE device = ?
+                    ON CONFLICT(minute, device, node) DO UPDATE
+                    SET upload=upload+excluded.upload, download=download+excluded.download
+                """, (INTERNAL, UNKNOWN))
+                db.execute("DELETE FROM traffic WHERE device = ?", (UNKNOWN,))
+            db.execute("""
+                UPDATE connections SET device = ? WHERE device = ? AND lower(inbound) = 'inner'
+            """, (INTERNAL, UNKNOWN))
+            db.execute("INSERT INTO collection_metadata VALUES ('inner_migrated', 1)")
+
+
+def read_snapshot(client, path, headers):
+    # Only the read-only snapshot GET may be repeated when an idle socket
+    # has expired. Never follow redirects carrying the controller secret.
+    limit = 24 * 1024 * 1024
+    for attempt in range(2):
+        reused = client.sock is not None
+        try:
+            client.request("GET", path, headers=headers)
+            with client.getresponse() as response:
+                if response.status != 200:
+                    client.close()
+                    raise HTTPError(API, response.status, "Mihomo", None, None)
+                if response.length is not None and response.length > limit:
+                    client.close()
+                    raise ValueError("Mihomo snapshot exceeds 24 MiB")
+                raw = response.read() if response.length is not None else response.read(limit + 1)
+                if len(raw) > limit:
+                    client.close()
+                    raise ValueError("Mihomo snapshot exceeds 24 MiB")
+            break
+        except (HTTPException, OSError) as error:
+            client.close()
+            if attempt or not reused or isinstance(error, HTTPError):
+                raise
+    payload = json.loads(raw)
+    rows = payload.get("connections")
+    if "connections" not in payload or not isinstance(rows, (list, type(None))):
+        raise ValueError("Invalid Mihomo snapshot")
+    return rows or []
+
+
+def connection_fields(item, now):
+    metadata = item.get("metadata") or {}
+    route = item.get("chains") or []
+    raw_start = item.get("start") or ""
+    try:
+        started = min(now, datetime.fromisoformat(raw_start.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        started = now
+    device = metadata.get("sourceIP")
+    if not device:
+        device = INTERNAL if (metadata.get("type") or "").lower() == "inner" else UNKNOWN
+    return {
+        "id": item["id"],
+        "started": started,
+        "first_seen": now,
+        "last_seen": now,
+        "device": device,
+        "source_port": str(metadata.get("sourcePort") or ""),
+        "domain": metadata.get("sniffHost") or metadata.get("host") or "",
+        "ip": metadata.get("destinationIP") or "",
+        "port": str(metadata.get("destinationPort") or ""),
+        "protocol": metadata.get("network") or "",
+        "inbound": metadata.get("type") or "",
+        "node": route[0] if route else "未知",
+        "chain": json.dumps(route, ensure_ascii=False),
+        "providers": json.dumps(item.get("providerChains") or [], ensure_ascii=False),
+        "rule": " · ".join(filter(None, [item.get("rule"), item.get("rulePayload")])),
+        "process": metadata.get("process") or "",
+        "upload": max(0, int(item.get("upload") or 0)),
+        "download": max(0, int(item.get("download") or 0)),
+    }
+
+
+UPSERT = """
+    INSERT INTO connections (id, started, first_seen, last_seen, device, source_port,
+        domain, ip, port, protocol, inbound, node, chain, providers, rule, process, upload, download)
+    VALUES (:id, :started, :first_seen, :last_seen, :device, :source_port,
+        :domain, :ip, :port, :protocol, :inbound, :node, :chain, :providers, :rule, :process, :upload, :download)
+    ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen, ended=NULL,
+        domain=coalesce(nullif(excluded.domain, ''), connections.domain),
+        ip=coalesce(nullif(excluded.ip, ''), connections.ip), node=excluded.node, chain=excluded.chain,
+        providers=excluded.providers, rule=excluded.rule,
+        process=coalesce(nullif(excluded.process, ''), connections.process),
+        upload=excluded.upload, download=excluded.download
+"""
+
+
+def record_snapshot(db, items, now, previous_ok, cache=None):
+    # The collector is the sole writer of connections. Publish the new cache only
+    # after commit so a failed snapshot can be retried without losing increments.
+    if cache is None:
+        cache = {}
+    before = cache.get("active")
+    if before is None:
+        before = {r[0]: (*r[1:], None) for r in db.execute(
+            "SELECT id, upload, download, domain, ip, process FROM connections WHERE ended IS NULL"
+        )}
+        stamp = db.execute("SELECT value FROM collection_metadata WHERE key='observed'").fetchone()
+        observed = stamp[0] if stamp else None
+    else:
+        observed = cache["observed"]
+    active = {}
+    changed = []
+    increments = defaultdict(lambda: [0, 0])
+    app_increments = defaultdict(lambda: [0, 0])
+    for item in items:
+        cid = item.get("id")
+        if not cid or cid in active:
+            continue
+        old = before.get(cid)
+        meta = item.get("metadata") or {}
+        up, down = max(0, int(item.get("upload") or 0)), max(0, int(item.get("download") or 0))
+        host = meta.get("sniffHost") or meta.get("host") or (old[2] if old else "")
+        ip = meta.get("destinationIP") or (old[3] if old else "")
+        process = meta.get("process") or (old[4] if old else "")
+        signature = (up, down, host, ip, process, (item.get("chains"), item.get("providerChains"),
+                     item.get("rule"), item.get("rulePayload")))
+        if signature == old:
+            active[cid] = old
+            continue
+        active[cid] = signature
+        row = connection_fields(item, now)
+        row.update(domain=host, ip=ip, process=process)
+        changed.append(row)
+        if old is None and (previous_ok is None or row["started"] < previous_ok):
+            continue
+        du, dd = (max(0, up - old[0]), max(0, down - old[1])) if old else (up, down)
+        if not du and not dd:
+            continue
+        application = service_label(host, ip, row["port"], process, row["inbound"])
+        for bucket in (increments[row["device"], row["node"]],
+                       app_increments[application or UNIDENTIFIED_APP, row["device"], row["node"]]):
+            bucket[0] += du
+            bucket[1] += dd
+
+    with db:
+        if changed:
+            db.executemany(UPSERT, changed)
+        closed = before.keys() - active.keys()
+        if closed:
+            db.executemany(
+                "UPDATE connections SET ended=coalesce(?,last_seen), last_seen=coalesce(?,last_seen) WHERE id=?",
+                ((observed, observed, cid) for cid in closed),
+            )
+        # One shared clock replaces N last_seen writes. Closed rows freeze at
+        # the last successful snapshot, including across a collector restart.
+        db.execute("INSERT OR REPLACE INTO collection_metadata VALUES ('observed', ?)", (now,))
+        minute = int(now) // 60 * 60
+        db.executemany("""
+            INSERT INTO traffic VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(minute, device, node) DO UPDATE
+            SET upload=upload+excluded.upload, download=download+excluded.download
+        """, ((minute, device, node, *amount) for (device, node), amount in increments.items()
+              if any(amount)))
+        if previous_ok is None:
+            db.execute("INSERT OR IGNORE INTO collection_metadata VALUES ('app_tracking_since', ?)", (int(now),))
+        db.executemany("""
+            INSERT INTO app_traffic VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(minute, application, device, node) DO UPDATE
+            SET upload=upload+excluded.upload, download=download+excluded.download
+        """, ((minute, application, device, node, *amount)
+              for (application, device, node), amount in app_increments.items()))
+
+    cache.update(active=active, observed=now)
+
+
+def collect(key):
+    endpoint = urlsplit(API)
+    transport = HTTPSConnection if endpoint.scheme == "https" else HTTPConnection
+    client = transport(endpoint.hostname, endpoint.port, timeout=3)
+    path = endpoint.path + "/connections"
+    headers = {"Authorization": f"Bearer {key}"}
+    previous_ok = None
+    prune_at = 0
+    cache = {}
+    with closing(connect()) as db:
+        while True:
+            began = time.monotonic()
+            try:
+                items = read_snapshot(client, path, headers)
+                now = time.time()
+                record_snapshot(db, items, now, previous_ok, cache)
+                del items
+                previous_ok = now
+                if now >= prune_at:
+                    cutoff = now - RETENTION * 86400
+                    with db:
+                        db.execute("DELETE FROM connections WHERE ended < ?", (cutoff,))
+                        db.execute("DELETE FROM closed_hours WHERE n<=0")
+                        db.execute("DELETE FROM traffic WHERE minute < ?", (cutoff,))
+                        db.execute("DELETE FROM app_traffic WHERE minute < ?", (cutoff,))
+                    prune_at = now + 3600
+                STATUS.update(last_ok=now, error=None)
+            except (HTTPException, URLError, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+                if isinstance(error, HTTPError):
+                    message = f"Mihomo HTTP {error.code}"
+                elif isinstance(error, (URLError, TimeoutError)):
+                    message = "Mihomo 无法连接或超时"
+                else:
+                    message = f"采集失败（{type(error).__name__}）"
+                if STATUS["error"] != message:
+                    logging.warning("%s", message)
+                STATUS["error"] = message
+            time.sleep(max(0, INTERVAL - (time.monotonic() - began)))
+
+
+def integer(value, default, low, high):
+    try:
+        return max(low, min(high, int(value)))
+    except ValueError:
+        return default
+
+
+def dashboard(query):
+    def get(name, default=""):
+        return query.get(name, [default])[0]
+
+    hours = integer(get("hours", "24"), 24, 1, RETENTION * 24)
+    page = integer(get("page", "1"), 1, 1, 10000)
+    now = int(time.time())
+    oldest = now - RETENTION * 86400
+    end = integer(get("to"), now, oldest + 60, now)
+    start = integer(get("from"), max(oldest, end - hours * 3600), oldest, end - 60)
+    start_bucket = start // 60 * 60
+    end_bucket = (end + 59) // 60 * 60
+    step = 60 if end - start <= 3600 else 300 if end - start <= 86400 else 3600
+    if get("source") == "router" and main_router.enabled():
+        with closing(connect()) as db:
+            db.execute("BEGIN")
+            router = main_router.summary(db, start_bucket, end_bucket, step)
+            if router is not None:
+                return {"main_router": router, "from": start, "to": end, "step": step,
+                        "retention_days": RETENTION, "aliases": ALIASES}
+    device, node, term = get("device"), get("node"), get("q")[:200]
+    application = get("application")[:200]
+    order_column = {
+        "recent": "last_seen",
+        "traffic": "(upload+download)",
+        "duration": "(last_seen-started)",
+        "download": "download",
+        "upload": "upload",
+    }.get(get("sort"), "last_seen")
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        lookup = device_identity.IdentityLookup(db, now)
+        aliases = lookup.aliases(ALIASES)
+        # Historical ranges never use a provisional online association.
+        allow_current = end == now
+        def match_device(source, started, ended):
+            return lookup.connection(source, started, ended if allow_current else 0)
+
+        db.create_function("identity_device", 3,
+                           lambda source, started, ended: match_device(source, started, ended)[0],
+                           deterministic=True)
+        db.create_function("minute_device", 2, lookup.minute_device, deterministic=True)
+        condition = ["1"]
+        params = []
+        if application:
+            condition.append("service_label(domain, ip, port, process, inbound) = ?")
+            params.append("" if application == UNIDENTIFIED_APP else application)
+        for column, value in (("device", device), ("node", node)):
+            if value:
+                condition.append(("identity_device(device, started, ended)" if column == "device" else column) + " = ?")
+                params.append(value)
+        if term:
+            original_term = term
+            term = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            matching_devices = [
+                address for address, label in aliases.items()
+                if original_term.casefold() in (label + " " + DEVICE_TYPES.get(address, "")).casefold()
+            ]
+            clause = """(domain || ' ' || ip || ' ' || device || ' ' || node || ' ' || rule || ' '
+                        || process || ' ' || service_label(domain, ip, port, process, inbound)) LIKE ? ESCAPE '!'"""
+            params.append(f"%{term}%")
+            if matching_devices:
+                clause += " OR identity_device(device, started, ended) IN (" + ",".join("?" for _ in matching_devices) + ")"
+                params.extend(matching_devices)
+            condition.append("(" + clause + ")")
+
+        where = " AND ".join(condition)
+        stamp = db.execute("SELECT value FROM collection_metadata WHERE key='observed'").fetchone()
+        observed = stamp[0] if stamp else None
+        # Separate active and closed ranges so SQLite can seek by last_seen.
+        history = "ended IS NOT NULL AND last_seen >= ? AND started <= ?"
+        live = "ended IS NULL AND coalesce(?,last_seen) >= ? AND started <= ?"
+        windows = [(history, [start, end]), (live, [observed, start, end])]
+        selected = windows[1:] if get("status") == "active" else windows[:1] if get("status") == "ended" else windows
+        # Complete hours are pre-counted. Only the leading partial hour and
+        # currently open connections need inspection for rolling time ranges.
+        options = {"device": set(), "node": set()}
+        total = 0
+        fast_count = not term and not application and not device
+        for window, values in windows:
+            if window == history and end == now and (observed is None or observed <= now + 1):
+                boundary = (start + 3599) // 3600 * 3600
+                groups = db.execute("""
+                    SELECT device,node,n FROM closed_hours WHERE hour>=? AND n>0
+                    UNION ALL
+                    SELECT device,node,count(*) FROM connections
+                    WHERE ended IS NOT NULL AND last_seen>=? AND last_seen<? GROUP BY device,node
+                """, (boundary, start, boundary))
+            else:
+                groups = db.execute(f"SELECT device,node,count(*) FROM connections WHERE {window} GROUP BY device,node", values)
+            for address, route, count in groups:
+                options["device"].add(address)
+                options["node"].add(route)
+                if fast_count and (window, values) in selected and (not device or device == address) and (not node or node == route):
+                    total += count
+            if not fast_count and (window, values) in selected:
+                total += db.execute(f"SELECT count(*) FROM connections WHERE {window} AND {where}",
+                                    (*values, *params)).fetchone()[0]
+        for intervals in lookup.history.values():
+            for first, last, identity, current in intervals:
+                if first <= end and (last >= start or (current and allow_current and now - last <= device_identity.MAX_GAP)):
+                    options["device"].add(identity)
+        options = {field: sorted(labels, key=lambda label: aliases.get(label, label)) for field, labels in options.items()}
+        page = min(page, max(1, (total + 49) // 50))
+        parts, args = [], []
+        for window, values in selected:
+            column = order_column
+            if window == live and "last_seen" in column:
+                column = column.replace("last_seen", "coalesce(?,last_seen)")
+                args.append(observed)
+            parts.append(f"SELECT rowid AS rid, {column} AS priority, id FROM connections WHERE {window} AND {where}")
+            args.extend((*values, *params))
+        direction = "ASC" if get("direction") == "asc" else "DESC"
+        rows = [dict(row) for row in db.execute(f"""
+            WITH hits AS ({" UNION ALL ".join(parts)} ORDER BY priority {direction}, id LIMIT 50 OFFSET ?)
+            SELECT c.* FROM hits JOIN connections c ON c.rowid=hits.rid ORDER BY hits.priority {direction}, hits.id
+        """, (*args, (page - 1) * 50))]
+        active = db.execute("SELECT count(*) FROM connections WHERE ended IS NULL").fetchone()[0]
+        totals = dict(db.execute("""
+            SELECT coalesce(sum(upload),0) AS upload, coalesce(sum(download),0) AS download
+            FROM traffic WHERE minute >= ? AND minute < ?
+        """, (start_bucket, end_bucket)).fetchone())
+        rankings = {}
+        for field, dimension in (("device", "minute_device(device, minute)"), ("node", "node")):
+            rankings[field] = [dict(row) for row in db.execute(f"""
+                SELECT {dimension} AS label, sum(upload) AS upload, sum(download) AS download
+                FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1
+                ORDER BY sum(upload+download) DESC, label LIMIT 6
+            """, (start_bucket, end_bucket))]
+        app_where = "minute >= ? AND minute < ?"
+        app_params = [start_bucket, end_bucket]
+        if device:
+            app_where += " AND minute_device(device, minute) = ?"
+            app_params.append(device)
+        rankings["application"] = [dict(row) for row in db.execute(f"""
+            SELECT application AS label, sum(upload) AS upload, sum(download) AS download
+            FROM app_traffic WHERE {app_where} GROUP BY application
+            ORDER BY sum(upload+download) DESC, application LIMIT 8
+        """, app_params)]
+        options["application"] = [row[0] for row in db.execute(f"""
+            SELECT DISTINCT application FROM app_traffic WHERE {app_where} ORDER BY 1
+        """, app_params)]
+        since = db.execute("SELECT value FROM collection_metadata WHERE key = 'app_tracking_since'").fetchone()
+        app_detail = None
+        if application:
+            nodes = [dict(row) for row in db.execute(f"""
+                SELECT node, sum(upload) AS upload, sum(download) AS download
+                FROM app_traffic WHERE {app_where} AND application = ?
+                GROUP BY node ORDER BY sum(upload+download) DESC, node
+            """, (*app_params, application))]
+            app_detail = {
+                "application": application, "nodes": nodes,
+                "upload": sum(row["upload"] for row in nodes),
+                "download": sum(row["download"] for row in nodes),
+            }
+        timeline = [dict(row) for row in db.execute("""
+            SELECT minute / ? * ? AS bucket, sum(upload) AS upload, sum(download) AS download
+            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY bucket ORDER BY bucket
+        """, (step, step, start_bucket, end_bucket))]
+        if get("source") == "mihomo":
+            router_summary = {"status": main_router.STATUS.copy()} if main_router.enabled() else None
+        else:
+            router_summary = main_router.summary(db, start_bucket, end_bucket, step)
+    for row in rows:
+        row["source_ip"] = row["device"]
+        row["device"], row["device_basis"] = match_device(row["source_ip"], row["started"], row["ended"])
+        if observed is not None and row["ended"] is None:
+            row["last_seen"] = observed
+        row["chain"] = json.loads(row["chain"])
+        row["providers"] = json.loads(row["providers"])
+        row["application"], row["application_basis"] = identify(
+            row["domain"], row["ip"], row["port"], row["process"], row["inbound"]
+        )
+    return {"rows": rows, "total": total, "page": page, "totals": totals,
+            "active": active, "rankings": rankings, "options": options,
+            "timeline": timeline, "step": step, "from": start, "to": end, "aliases": aliases,
+            "app_tracking_since": since["value"] if since else None, "application_detail": app_detail,
+            "device_types": DEVICE_TYPES, "status": STATUS.copy(), "main_router": router_summary,
+            "retention_days": RETENTION, "interval": INTERVAL}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, status, body, content_type, authenticate=False):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        if authenticate:
+            self.send_header("WWW-Authenticate", 'Basic realm="Connection Monitor", charset="UTF-8"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        request = urlsplit(self.path)
+        if request.path == "/health":
+            self.send(200, b"ok", "text/plain")
+            return
+        authorization = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(authorization.encode(), self.server.authorization):
+            self.send(401, b"Authentication required", "text/plain", authenticate=True)
+            return
+        if request.path == "/api/dashboard":
+            self.send(200, json.dumps(dashboard(parse_qs(request.query)), ensure_ascii=False).encode(),
+                      "application/json; charset=utf-8")
+        elif request.path in ASSETS:
+            asset, content_type = ASSETS[request.path]
+            self.send(200, (BASE / "web" / asset).read_bytes(), content_type)
+        else:
+            self.send(404, b"Not found", "text/plain")
+
+    def log_message(self, *_):
+        pass
+
+
+def main():
+    endpoint = urlsplit(API)
+    if endpoint.scheme not in ("http", "https") or not endpoint.hostname or endpoint.username or endpoint.query:
+        raise ValueError("MIHOMO_URL must be a bare HTTP(S) endpoint")
+    account = os.getenv("WEB_USER", "monitor")
+    password = secret("WEB_PASSWORD_FILE")
+    key = secret("MIHOMO_SECRET_FILE")
+    initialize()
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8080"))), Handler)
+    server.authorization = b"Basic " + base64.b64encode(f"{account}:{password}".encode())
+    if os.getenv("TLS_CERT_FILE"):
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(os.environ["TLS_CERT_FILE"], os.environ["TLS_KEY_FILE"])
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=collect, args=(key,), daemon=True).start()
+    if main_router.enabled():
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        threading.Thread(target=main_router.collect, args=(connect, opener, RETENTION), daemon=True).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()

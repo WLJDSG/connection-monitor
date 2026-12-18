@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flow · 家庭网络</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="Flow 家庭网络">
+        <svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M4 23 12 8M10 31 23 6M20 34 32 11M30 32 36 21" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>Flow
+      </a>
+      <nav aria-label="数据来源">
+        <button id="mihomo-tab" aria-pressed="true">Mihomo</button>
+        <button id="router-tab" aria-pressed="false" hidden>小米主路由</button>
+      </nav>
+      <div class="system">
+        <span id="health" class="status waiting">连接中</span><time id="updated"></time>
+        <button id="pause" class="icon" aria-label="暂停页面刷新" title="暂停页面刷新"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+        <button id="theme" class="icon" aria-label="切换明暗主题" title="切换明暗主题"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="heading">
+      <div><h1 id="source-title">流量概览</h1><p id="scope">Mihomo 可见流量 · 含直连与代理</p></div>
+      <div class="range" role="group" aria-label="统计时间">
+        <button data-hours="1" type="button">1 小时</button><button data-hours="24" aria-pressed="true" type="button">24 小时</button><button data-hours="168" type="button">7 天</button><button id="custom-time" type="button" aria-pressed="false" aria-controls="custom-range" aria-expanded="false">自定义</button>
+      </div>
+    </section>
+    <form id="custom-range" class="custom-range" hidden>
+      <label>开始 <input id="range-start" type="datetime-local" required></label>
+      <label>结束 <input id="range-end" type="datetime-local" required></label>
+      <button class="apply-time" type="submit">应用时间</button>
+      <span id="range-error" role="status"></span>
+    </form>
+    <div id="error" class="notice" role="status" hidden></div>
+    <section class="overview" aria-label="流量分布">
+      <article class="panel trend">
+        <header>
+          <div><h2 id="total-label">Mihomo 总流量</h2><strong id="total">—</strong></div>
+          <div class="live-block"><span id="live-label">当前连接</span><strong id="active">—</strong></div>
+        </header>
+        <div class="metrics">
+          <div><span>↓ 下载</span><strong id="download">—</strong></div>
+          <div><span>↑ 上传</span><strong id="upload">—</strong></div>
+          <span id="granularity"></span>
+        </div>
+        <div class="plot">
+          <canvas id="timeline" tabindex="0" role="img" aria-label="上下行趋势，左右方向键查看用量"></canvas>
+          <div id="cursor" hidden></div><div id="tooltip" hidden></div>
+        </div>
+        <div id="trend-label" class="trend-label" aria-live="polite"></div>
+      </article>
+      <article class="panel ranks">
+        <header><h2 id="rank-title">流量排行</h2><div class="rank-switch" role="group" aria-label="排行维度"><button id="rank-application" type="button" aria-pressed="true">应用</button><button id="rank-device" type="button" aria-pressed="false">设备</button><button id="rank-node" type="button" aria-pressed="false">出口</button></div></header>
+        <div class="rank-filter" id="rank-filter">
+          <label><span class="sr-only">应用排行的设备</span><select id="rank-device-filter"><option value="">全部设备</option></select></label>
+          <p id="app-coverage"></p>
+        </div>
+        <ol id="rankings"></ol>
+        <button id="more" hidden>查看全部排行</button>
+      </article>
+    </section>
+    <section class="panel app-detail" id="app-detail" aria-labelledby="app-title" hidden>
+      <header><div><h2 id="app-title" tabindex="-1"></h2><p id="app-scope"></p></div><button id="close-app" type="button">清除应用</button></header>
+      <div class="app-overview">
+        <div id="app-metrics" class="detail-metrics" aria-label="应用流量"></div>
+        <div class="app-exits"><h3>出口用量</h3><ul id="app-nodes"></ul></div>
+      </div>
+    </section>
+    <section id="connections" class="panel connections" aria-labelledby="connection-heading">
+      <header><div><h2 id="connection-heading">连接明细</h2><p>点击访问目标查看节点链、命中规则和时间</p></div><span class="count" id="count">—</span></header>
+      <div class="filters">
+        <label class="search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg><span class="sr-only">搜索连接</span><input id="query" type="search" placeholder="搜索应用、域名、设备或节点"></label>
+        <select id="application" aria-label="按应用筛选"><option value="">全部应用</option></select>
+        <select id="device" aria-label="按设备筛选"><option value="">全部设备</option></select>
+        <select id="node" aria-label="按出口筛选"><option value="">全部出口</option></select>
+        <select id="state" aria-label="按连接状态筛选"><option value="">全部状态</option><option value="active">进行中</option><option value="ended">已结束</option></select>
+        <button id="clear-filters" type="button" hidden>清除筛选</button>
+      </div>
+      <div class="table-wrap" tabindex="0" aria-label="连接表格，可横向滚动">
+        <table class="connection-table">
+          <thead><tr>
+            <th scope="col"><span class="column-heading">应用 / 访问目标</span></th>
+            <th scope="col"><span class="column-heading">设备</span></th>
+            <th scope="col"><span class="column-heading">实际出口</span></th>
+            <th scope="col"><button type="button" class="sort-head" data-sort="duration">持续时间<span aria-hidden="true">↕</span></button></th>
+            <th scope="col" class="numeric"><button type="button" class="sort-head" data-sort="download">下载<span aria-hidden="true">↕</span></button></th>
+            <th scope="col" class="numeric"><button type="button" class="sort-head" data-sort="upload">上传<span aria-hidden="true">↕</span></button></th>
+            <th scope="col"><span class="column-heading">状态</span></th>
+          </tr></thead>
+          <tbody id="rows"><tr><td colspan="7" class="empty">正在读取连接记录</td></tr></tbody>
+        </table>
+      </div>
+      <footer class="pagination"><span id="pages">第 1 页</span><div><button id="prev" type="button">上一页</button><button id="next" type="button">下一页</button></div></footer>
+    </section>
+    <section id="main-router" class="panel" hidden aria-labelledby="main-router-title">
+      <header><div><h2 id="main-router-title">主路由 · 设备流量</h2>
+      <p>小米路由器独立计量，和 Mihomo 可能有重叠，两边不相加。</p></div>
+      <span id="main-router-state" class="count"></span></header>
+
+      <div class="table-wrap"><table class="main-router-table">
+        <thead><tr><th>设备</th><th>IP 地址</th><th class="numeric"><button class="sort-head" data-router-sort="download">下载 <span>↕</span></button></th><th class="numeric"><button class="sort-head" data-router-sort="upload">上传 <span>↕</span></button></th><th class="numeric"><button class="sort-head" data-router-sort="total">总流量 <span>↓</span></button></th></tr></thead>
+        <tbody id="main-router-rows"></tbody>
+      </table></div>
+    </section>
+    <footer class="footnote" id="notes">只记录 Mihomo 可见的连接。短连接和关闭前的最后一段流量可能漏记。应用名称根据域名或进程识别。HTTPS 通常只提供域名或 IP，具体网页标题和地址不可见。<span id="retention"></span></footer>
+  </main>
+  <dialog id="details" aria-labelledby="detail-title">
+    <header><div><p>连接详情</p><h2 id="detail-title"></h2></div><form method="dialog"><button class="close" aria-label="关闭详情">×</button></form></header>
+    <div class="detail-metrics" id="detail-metrics"></div>
+    <dl id="detail-fields"></dl>
+  </dialog>
+</body>
+</html>

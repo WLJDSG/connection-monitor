@@ -1,0 +1,11 @@
+services:
+  monitor:
+    environment:
+      MIWIFI_URL: "${MIWIFI_URL:-http://miwifi.com/cgi-bin/luci}"
+    volumes:
+      - type: bind
+        source: ${MONITOR_SECRET_DIR:-./data/credentials}/miwifi
+        target: /run/secrets/miwifi
+        read_only: true
+        bind:
+          create_host_path: false

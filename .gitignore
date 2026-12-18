@@ -1,0 +1,9 @@
+/data/
+/releases/
+/.env
+/.env.*
+!/.env.example
+/.DS_Store
+**/.DS_Store
+/__pycache__/
+*.py[cod]
