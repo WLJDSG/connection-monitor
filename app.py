@@ -60,6 +60,8 @@ def service_label(domain, ip, port, process, inbound):
 def connect():
     connection = sqlite3.connect(DB, timeout=6)
     connection.execute('PRAGMA cache_size=-512')
+    # Ranking queries can spill to disk, but the container has no writable /tmp.
+    connection.execute('PRAGMA temp_store=MEMORY')
     connection.row_factory = sqlite3.Row
     connection.create_function("service_label", 5, service_label, deterministic=True)
     return connection

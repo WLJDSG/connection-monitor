@@ -29,6 +29,21 @@ class MonitorTest(unittest.TestCase):
     def record(self, when, *items):
         app.record_snapshot(self.db, items, when, self.cache.get("observed"), self.cache)
 
+    def test_large_rankings_on_read_only_root(self):
+        self.assertEqual(self.db.execute("PRAGMA temp_store").fetchone()[0], 2)
+        minute = 1999999999 // 60 * 60
+        with self.db:
+            self.db.executemany("INSERT INTO traffic VALUES (?, ?, ?, ?, ?)",
+                                ((minute - i * 60, f"device-{j}", "DIRECT", 1, 2)
+                                 for i in range(1500) for j in range(16)))
+        for hours, minutes in ((24, 1441), (168, 1500)):
+            with self.subTest(hours=hours):
+                data = app.dashboard({"source": ["mihomo"], "hours": [str(hours)]})
+                self.assertEqual(data["totals"]["download"], minutes * 16 * 2)
+                self.assertEqual(data["rankings"]["node"][0]["upload"], minutes * 16)
+                self.assertEqual(len(data["rankings"]["device"]), 6)
+                self.assertEqual(sum(row["download"] for row in data["timeline"]), minutes * 16 * 2)
+
     def test_idle_and_restart(self):
         self.record(1999990000, self.item)
         self.record(1999991000, self.item)

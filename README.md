@@ -54,7 +54,7 @@ sudo install -d -m 2750 -o "$(id -u)" -g 65532 data/credentials/miwifi
 
 ## 从 GHCR 启动
 
-镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.4`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
+镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.5`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
 
 ```sh
 git clone https://github.com/WLJDSG/connection-monitor.git
@@ -94,4 +94,4 @@ docker compose up -d --no-build
 
 服务保持单个采集实例。相同的活动连接只更新共享观测时钟，连接变化时再写入各自的最新详情。查询活动连接的最后观测时间要使用 `collection_metadata.observed` 对应的值或看板接口。连接关闭后，表内的 `last_seen` 与 `ended` 已固化。连接小时计数表 `closed_hours` 用于加速默认时间范围的总数与筛选项查询，首次启动自动回填。精确检索与自定义历史时间仍会访问原始记录。
 
-默认 `/api/dashboard` 保持两组独立数据。页面按需请求 `source=mihomo` 或 `source=router`。运行 `python3 -B -m unittest test_monitor` 可在临时数据库中验证计数、重启、闲置和两组流量的独立性。旧发布包未包含本次源码更新。
+默认 `/api/dashboard` 保持两组独立数据。页面按需请求 `source=mihomo` 或 `source=router`。运行 `python3 -B -m unittest test_monitor` 可在临时数据库中验证计数、重启、闲置和两组流量的独立性。自 1.4.5 起，SQLite 在内存中进行临时排序和分组，容器根文件系统可保持只读。历史记录仍写入原有数据库。
