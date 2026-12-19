@@ -16,6 +16,7 @@
       <nav aria-label="数据来源">
         <button id="mihomo-tab" aria-pressed="true">Mihomo</button>
         <button id="router-tab" aria-pressed="false" hidden>小米主路由</button>
+        <button id="ai-tab" aria-pressed="false" hidden>AI 节点</button>
       </nav>
       <div class="system">
         <span id="health" class="status waiting">连接中</span><time id="updated"></time>
@@ -25,6 +26,49 @@
     </div>
   </header>
   <main>
+    <section id="ai-view" hidden aria-labelledby="ai-title">
+      <div class="heading">
+        <div><h1 id="ai-title">AI 节点</h1><p id="ai-summary"></p></div>
+        <span class="count" id="ai-mode"></span>
+      </div>
+      <p class="notice" id="ai-warning" role="status" hidden></p>
+      <section class="panel ai-master" id="ai-control" hidden>
+        <div><h2 id="ai-control-label">OpenClash</h2><p id="ai-integration"></p></div>
+        <div class="ai-controls"><button id="ai-toggle">关闭接管并恢复原配置</button></div>
+      </section>
+      <section class="panel ai-master" id="ai-anytls" hidden aria-labelledby="anytls-title">
+        <div><h2 id="anytls-title">AnyTLS 兼容修复</h2>
+          <p id="anytls-state"></p>
+          <details id="anytls-detail"><summary>查看检测结果及风险</summary>
+            <p>先测订阅原配置，再测替换 SNI。仅检测时保留证书校验，不改业务节点。自动修复还会尝试跳过代理证书校验，可能泄露代理凭据。原配置恢复后自动撤销修复。</p>
+            <p id="anytls-names"></p>
+          </details>
+        </div>
+        <div class="ai-controls"><select id="anytls-toggle" aria-label="AnyTLS 兼容模式">
+          <option value="off">关闭</option><option value="observe">仅检测</option><option value="auto">自动修复</option>
+        </select></div>
+      </section>
+      <section class="panel ai-master" id="ai-master" aria-labelledby="ai-master-label">
+        <div><h2 id="ai-master-label">AI 网站</h2><p id="ai-master-description"></p></div>
+        <div class="ai-controls"><button id="ai-master-pick">统一选节点</button><button id="ai-master-auto" hidden>恢复分服务设置</button></div>
+      </section>
+      <p id="ai-notice" role="status" hidden></p>
+      <div id="ai-services"></div>
+      <section class="panel ai-pool">
+        <header><div><h2>节点探测</h2><p id="ai-batch"></p><progress id="ai-progress" aria-label="本轮检测进度" hidden></progress></div>
+          <div class="ai-tools"><input id="ai-filter" type="search" placeholder="搜索节点" aria-label="搜索 AI 节点">
+          <select id="ai-state-filter" aria-label="筛选探测结果"><option value="">全部状态</option><option value="passed">通过</option><option value="partial">部分响应</option><option value="failed">未通过</option><option value="unknown">待测或过期</option></select>
+          <select id="ai-sort" aria-label="排序与筛选服务"><option value="">基础延迟</option><option>OpenAI</option><option>Gemini</option><option>Claude</option></select></div>
+        </header>
+        <div class="table-wrap" tabindex="0" aria-label="节点测速结果">
+          <table><thead><tr><th>节点</th><th>基础延迟</th><th>最近五轮</th><th>OpenAI</th><th>Gemini</th><th>Claude</th></tr></thead><tbody id="ai-rows"></tbody></table>
+        </div>
+        <footer class="pagination"><span id="ai-count"></span><span>点击服务结果查看检查项和时间</span></footer>
+      </section>
+      <section class="panel ai-events"><header><h2>切换记录</h2></header><ol id="ai-log"></ol></section>
+      <p class="footnote">每小时检测全部候选，每 10 分钟复测各服务优选的前 20 个节点，当前出口约每分钟复检。基础测速每 3 分钟一次。服务延迟为最近五次内有效样本的中位数。各列保留最新结果，超过 70 分钟标为过期。公开入口响应无法确认账号登录或模型调用是否成功。</p>
+    </section>
+    <div id="traffic-view">
     <section class="heading">
       <div><h1 id="source-title">流量概览</h1><p id="scope">Mihomo 可见流量 · 含直连与代理</p></div>
       <div class="range" role="group" aria-label="统计时间">
@@ -109,7 +153,22 @@
       </table></div>
     </section>
     <footer class="footnote" id="notes">只记录 Mihomo 可见的连接。短连接和关闭前的最后一段流量可能漏记。应用名称根据域名或进程识别。HTTPS 通常只提供域名或 IP，具体网页标题和地址不可见。<span id="retention"></span></footer>
+    </div>
   </main>
+  <dialog id="ai-result" aria-labelledby="ai-result-title">
+    <header><h2 id="ai-result-title">探测详情</h2><form method="dialog"><button class="close" aria-label="关闭探测详情">×</button></form></header>
+    <div id="ai-result-body"></div>
+  </dialog>
+  <dialog id="ai-picker" aria-labelledby="ai-picker-title">
+    <header><h2 id="ai-picker-title">选择节点</h2><button class="close" id="ai-cancel" aria-label="关闭节点选择">×</button></header>
+    <div class="ai-picker-body">
+      <p id="ai-picker-note"></p>
+      <input id="ai-search" type="search" placeholder="输入地区或节点名称" aria-label="筛选候选节点" autocomplete="off">
+      <div id="ai-options" role="group" aria-label="候选节点"></div>
+      <p id="ai-confirmation" role="status"></p>
+      <div class="ai-controls"><button id="ai-apply" disabled>确定使用</button></div>
+    </div>
+  </dialog>
   <dialog id="details" aria-labelledby="detail-title">
     <header><div><p>连接详情</p><h2 id="detail-title"></h2></div><form method="dialog"><button class="close" aria-label="关闭详情">×</button></form></header>
     <div class="detail-metrics" id="detail-metrics"></div>

@@ -1,0 +1,31 @@
+{
+  "dns": {
+    "remove_fallback": false,
+    "real_ip": [
+      "+.office.example.invalid"
+    ],
+    "nameserver_policy": {
+      "+.office.example.invalid": [
+        "192.0.2.53"
+      ]
+    }
+  },
+  "direct": [
+    "office.example.invalid"
+  ],
+  "direct_exact": [
+    "account.example.invalid"
+  ],
+  "direct_cidrs": [
+    "192.0.2.0/24"
+  ],
+  "proxy": [
+    "proxy.example.invalid"
+  ],
+  "default_proxy": false,
+  "ai_domains": {
+    "Gemini": [
+      "ai.example.invalid"
+    ]
+  }
+}

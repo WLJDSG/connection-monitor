@@ -7,3 +7,14 @@
 **/.DS_Store
 /__pycache__/
 *.py[cod]
+/vendor/
+
+# Per-installation credentials, controller policy and local deployment overrides
+/mihomo-token
+/policy.json
+/compose.nas.yaml
+/compose.home.yaml
+/compose.flow.yaml
+/openclash/
+/test_home_policy.py
+/Dockerfile.flow

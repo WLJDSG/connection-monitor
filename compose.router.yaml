@@ -1,0 +1,42 @@
+name: flow-router
+services:
+  flow:
+    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.0}"
+    pull_policy: missing
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    environment:
+      FLOW_ANYTLS_MODE: "${FLOW_ANYTLS_MODE:-observe}"
+      FLOW_ANYTLS_SNI: "${FLOW_ANYTLS_SNI:-www.microsoft.com}"
+      FLOW_OPENCLASH: local
+      FLOW_AI_MODE: "${FLOW_AI_MODE:-auto}"
+      FLOW_AI_NAMESPACE: "${FLOW_AI_NAMESPACE:-Flow}"
+      FLOW_AI_SOURCE: "${FLOW_AI_SOURCE:-}"
+      FLOW_LISTEN: "${FLOW_LISTEN:-127.0.0.1}"
+      PORT: "${WEB_PORT:-8127}"
+      WEB_USER: "${WEB_USER:-monitor}"
+    volumes:
+      - flow-data:/data
+      - type: bind
+        source: /etc/config/openclash
+        target: /run/openclash.uci
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/openclash
+        target: /openclash
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options: {max-size: 4m, max-file: "2"}
+volumes:
+  flow-data: {}

@@ -4,5 +4,15 @@
 !main_router.py
 !miwifi_auth.py
 !web/
-!web/**
+!web/*.html
+!web/*.css
+!web/*.js
 !device_identity.py
+
+!ai_routes.py
+!router_flow.py
+!anytls.py
+!vendor/
+!vendor/yaml/
+!vendor/yaml/*.py
+!vendor/yaml/LICENSE

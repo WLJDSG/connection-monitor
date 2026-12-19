@@ -424,6 +424,13 @@ async function refresh(reveal = false) {
     params.set("to", state.range.to);
   }
   try {
+    if (state.ai) {
+      const res = await fetch("/api/ai", {signal:state.controller.signal});
+      if(!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if(request === state.request) renderAI(data);
+      return;
+    }
     params.set("source",state.router ? "router" : "mihomo");
     const response = await fetch("/api/dashboard?" + params,{signal:state.controller.signal});
     if (!response.ok) throw new Error("HTTP " + response.status);
@@ -455,6 +462,13 @@ async function refresh(reveal = false) {
     }
   } catch (error) {
     if (request === state.request) {
+      if (state.ai) {
+        $("ai-warning").textContent = "读取节点数据失败，稍后重试";
+        $("ai-warning").hidden = false;
+        $("health").textContent = "连接中断";
+        $("health").classList.add("waiting");
+        return;
+      }
       state.router = !$("main-router").hidden;
       notice("网页暂时无法读取统计数据（" + error.message + "）");
     }
@@ -548,8 +562,13 @@ ranks.forEach((rank) => {
 $("prev").addEventListener("click", () => { state.page--; refresh(); });
 $("next").addEventListener("click", () => { state.page++; refresh(); });
 $("more").addEventListener("click",()=>{state.expanded=!state.expanded;renderRanks()});
-for(const id of ["mihomo-tab","router-tab"]){
+for(const id of ["mihomo-tab","router-tab","ai-tab"]){
   $(id).addEventListener("click",()=>{
+    state.ai = id === "ai-tab";
+    if(state.ai || location.hash==="#ai") history.replaceState(null,"",state.ai?"#ai":location.pathname);
+    $("traffic-view").hidden = state.ai;
+    $("ai-view").hidden = !state.ai;
+    for(const tab of document.querySelectorAll("nav button")) tab.setAttribute("aria-pressed",String(tab.id===id));
     state.router=id==="router-tab";
     state.expanded=false;
     refresh();
@@ -575,9 +594,352 @@ $("pause").addEventListener("click",()=>{
   if(!state.paused)refresh();
 });
 function poll(){
-  if(!state.busy && !state.paused && !document.hidden && !$("details").open &&
+  if(!$("ai-picker").open && !$("ai-result").open && !state.aiSaving && !state.busy && !state.paused && !document.hidden && !$("details").open &&
      !document.activeElement.closest("select, #rankings, #app-nodes, #rows")) refresh();
 }
 document.addEventListener("visibilitychange",poll);
+fetch("/api/ai").then(r=>r.json()).then(data=>{
+  $("ai-tab").hidden = data.mode === "off";
+  if (location.hash === "#ai" && !$("ai-tab").hidden) $("ai-tab").click();
+}).catch(()=>{});
 refresh();
 setInterval(()=>{ if(!state.router || Date.now()-state.routerRefreshed>=19000) poll(); },5000);
+
+function aiElement(tag, value, cls) {
+  const el=document.createElement(tag);
+  if (value != null) el.textContent=value;
+  if (cls) el.className=cls;
+  return el;
+}
+function renderAI(data) {
+  const disabled=data.mode==="disabled";
+  $("ai-control").hidden=typeof data.control!=="boolean";
+  const compat=data.anytls;
+  $("ai-anytls").hidden=!compat || disabled;
+  if(compat && !disabled){
+    const picker=$("anytls-toggle"), groups=compat.groups;
+    picker.value=compat.mode;
+    picker.disabled=!!state.aiSaving || !data.updated || !!data.error;
+    const parts=[];
+    if(!data.updated || data.error) parts.push("等待核对运行配置");
+    else if(compat.mode==="off") parts.push("已关闭，沿用订阅设置");
+    else {
+      parts.push(compat.eligible+" / "+compat.total+" 个可检测", groups.original.length+" 个原配置可用");
+      if(compat.mode==="auto") parts.push("已修复 "+compat.applied+" 个",compat.relaxed+" 个跳过证书校验");
+      else parts.push(groups.sni.length+" 个可改 SNI","保留证书校验");
+      if(compat.running) parts.push("检测中 "+compat.done+" / "+compat.running);
+      if(groups.failed.length+groups.unstable.length) parts.push((groups.failed.length+groups.unstable.length)+" 个待复查");
+      if(compat.queued) parts.push("等待合并应用");
+      if(compat.warning) parts.push(compat.warning);
+    }
+    $("anytls-state").textContent=parts.join(" · ");
+    const labels={original:"原配置可用",sni:"仅改 SNI 可用",relaxed:"跳过证书校验可用",
+      unstable:"结果不稳定",failed:"本模式下均未通过",pending:"待检测"};
+    const lines=Object.entries(labels).filter(([k])=>groups[k].length)
+      .map(([k,label])=>label+"（"+groups[k].length+"） "+groups[k].join("、"));
+    if(compat.last) lines.unshift("最近检测 "+new Date(compat.last*1000).toLocaleString());
+    $("anytls-names").textContent=lines.join("\n") || "暂无检测记录";
+  }
+  $("ai-integration").textContent=data.integration||"";
+  $("ai-control-label").textContent=data.can_restore?"OpenClash":"远程选优";
+  $("ai-toggle").textContent=disabled?(data.error?"重试恢复":data.can_restore?"开启 Flow 接管":"开启自动选优"):
+    data.can_restore?"关闭接管并恢复原配置":"暂停自动选优";
+  $("ai-toggle").disabled=!!state.aiSaving;
+  $("ai-master").hidden=data.mode!=="auto";
+  $("ai-master-label").textContent=data.group||"AI 网站";
+  document.querySelector(".ai-pool").hidden=disabled;
+  document.querySelector(".ai-events").hidden=data.mode!=="auto";
+  const warning=data.error || (disabled?"":!data.updated ? "正在等待首轮检测" :
+    Date.now()/1000-data.updated > 150 ? "采集超时，显示上次结果" : "");
+  $("ai-warning").hidden=!warning;
+  $("ai-warning").textContent=warning;
+  $("health").textContent=warning?"等待检测":"检测中";
+  $("health").classList.toggle("waiting",!!warning);
+  $("updated").textContent=data.updated?"更新于 "+time(data.updated,shortTime):"";
+  state.aiData=data;
+  if(disabled){
+    $("ai-mode").textContent=data.can_restore?"接管已关闭":"选优已暂停";
+    $("ai-summary").textContent="已停止测速和自动选优。Flow 继续统计流量。";
+    $("health").textContent="已暂停";
+    $("ai-services").replaceChildren();
+    return;
+  }
+  const pinned=data.services?.filter(s=>s.pin).length || 0;
+  $("ai-mode").textContent=data.mode!=="auto"?"仅观察":data.manual?"统一手动":pinned?pinned+" 项手动":"自动选优";
+  $("ai-master-description").textContent=data.master
+    ? "全部使用 "+data.master+"。分服务设置已保留。"
+    : "默认按服务自动选优。统一指定后，所有 AI 网站都会使用同一个出口。";
+  $("ai-master-pick").disabled=data.mode!=="auto" || !data.nodes?.length || !!data.error;
+  $("ai-master-pick").textContent=data.manual?"更换统一节点":"统一选节点";
+  $("ai-master-auto").hidden=!data.manual || data.mode!=="auto";
+  if (!data.nodes) return;
+  $("router-tab").hidden=!data.router;
+  const online=data.nodes.filter(n=>n.ms).length;
+  $("ai-summary").textContent=data.nodes.length+" 个候选 · "+online+" 个基础探测通过 · "+(data.nodes.length-(data.ready||0))+" 个等待检测";
+  const scanning=data.scan && data.scan.kind!=="active";
+  const progress=$("ai-progress");
+  progress.hidden=!scanning;
+  if(scanning){
+    progress.max=data.scan.total;
+    progress.value=data.scan.done;
+  }
+  const lastFull=data.completed?"上次全量完成 "+time(data.completed):"等待首次全量完成";
+  const scanLabel=scanning?(data.scan.kind==="full"?"全量检测":data.scan.kind==="base"?"基础测速":"优选复测")+" "+data.scan.done+" / "+data.scan.total+" 项":"每小时全量 · 每 10 分钟复测前 20";
+  $("ai-batch").textContent=scanLabel+" · "+lastFull;
+  $("ai-services").replaceChildren(...data.services.map(s=>{
+    const card=aiElement("article",null,"panel");
+    const header=aiElement("header");
+    const status=data.mode==="observe"?"仅检测":data.master?"统一手动":s.pin?"手动固定":s.fallback?"原生回退":"自动";
+    header.append(aiElement("h2",s.name),aiElement("span",status,"status"+(s.ms?"":" waiting")));
+    const name=aiElement("strong",s.leaf);
+    const detail=aiElement("div",null,"ai-detail");
+    detail.append(aiElement("b",s.ms?s.ms+" ms":"—"),aiElement("span",s.passed+" / "+data.nodes.length+" 通过"));
+    const coverage=aiElement("p","已测 "+s.checked+" · 部分响应 "+(s.partial||0)+" · 未通过 "+(s.checked-s.passed-(s.partial||0))+" · 待测或过期 "+(data.nodes.length-s.checked),"ai-coverage");
+    const msg=aiElement("p",data.mode==="observe"?"按服务延迟推荐，不修改路由":s.reason);
+    card.append(header,name,detail,coverage,msg);
+    if(s.name==="Claude" && s.api_only){
+      card.append(aiElement("p",s.api_only+" 个节点仅接口有预期响应，登录页未确认。","ai-caution"));
+    }
+    if(data.mode==="auto" && !data.master){
+      const controls=aiElement("div",null,"ai-controls");
+      const pick=aiElement("button",s.pin?"更换节点":"手动选择");
+      pick.setAttribute("aria-label",s.name+" "+pick.textContent);
+      pick.disabled=!!data.error;
+      pick.addEventListener("click",()=>openPicker(s.name));
+      controls.append(pick);
+      if(s.pin){
+        const auto=aiElement("button","恢复自动");
+        auto.setAttribute("aria-label",s.name+" 恢复自动");
+        auto.addEventListener("click",()=>saveChoice(s.name,s.pin,null));
+        controls.append(auto);
+      }
+      card.append(controls);
+    } else if(data.master) {
+      card.append(aiElement("p","原设置 · "+(s.pin||"自动选优")));
+    }
+    return card;
+  }));
+  $("ai-log").replaceChildren(...data.events.slice(0,10).map(ev=>{
+    const item=aiElement("li");
+    item.append(aiElement("time",time(ev.at)),aiElement("b",ev.service),
+      aiElement("span",ev.before+" → "+ev.after),aiElement("span",ev.reason));
+    return item;
+  }));
+  if(!data.events.length) $("ai-log").append(aiElement("li","暂无切换"));
+  renderAINodes();
+}
+const checkLabels={OpenAI:["ChatGPT 首页","OpenAI 接口"],Gemini:["Gemini 网页"],Claude:["Claude 登录页","Anthropic 接口"]};
+const checkErrors={status:"响应状态不符",network:"连接失败",timeout:"请求超时",missing:"未收到检测记录",controller:"检测请求异常"};
+const httpCodes={OpenAI:["200","401"],Gemini:["200"],Claude:["200","405"]};
+function sampleState(sample){
+  if(!sample || sample.fresh===false) return "unknown";
+  return sample.ms?"passed":sample.checks.some(Boolean)?"partial":"failed";
+}
+function sampleText(sample){
+  if(!sample) return "待测";
+  if(sample.fresh===false) return "已过期";
+  if(sample.score) return sample.score+" ms";
+  if(sample.checks.some(Boolean)) return sample.checks[0]?"仅网页响应":"仅接口响应";
+  return checkErrors[sample.issues?.[0]] || "未通过";
+}
+function showAIResult(node,service,sample){
+  $("ai-result-title").textContent=service+" · "+node.name;
+  const body=$("ai-result-body");
+  body.replaceChildren(aiElement("p","最近检测 "+time(sample.at)+" · "+sampleText(sample)));
+  checkLabels[service].forEach((label,i)=>{
+    const row=aiElement("div");
+    const result=sample.checks[i];
+    row.append(aiElement("span",label+" · 预期 HTTP "+httpCodes[service][i]),
+      aiElement("b",result?result+" ms":(checkErrors[sample.issues?.[i]]||"未通过"),result?"ai-pass":"ai-fail"));
+    body.append(row);
+  });
+  body.append(aiElement("p","近期记录（毫秒） "+sample.history.map(x=>x||"×").join("  ·  ")));
+  if(service==="Claude" && !sample.checks[0]) body.append(aiElement("p","登录页可能要求浏览器验证。接口有响应也无法证明网页登录可用。"));
+  body.append(aiElement("p","仅检查公开入口。探测不携带账号或 API 密钥。只有全部检查符合预期时才计为通过。"));
+  $("ai-result").showModal();
+}
+function renderAINodes() {
+  if(!state.aiData) return;
+  const q=$("ai-filter").value.trim().toLowerCase(), service=$("ai-sort").value;
+  const filter=$("ai-state-filter").value;
+  const score=n => (service?n.services[service]?.score:n.ms) || Infinity;
+  const rows=state.aiData.nodes.filter(n=>n.name.toLowerCase().includes(q) &&
+      (!filter || (service?[service]:Object.keys(checkLabels)).some(s=>sampleState(n.services[s])===filter)))
+    .sort((a,b)=>score(a)-score(b)|| (a.ms||Infinity)-(b.ms||Infinity));
+  $("ai-count").textContent="显示 "+rows.length+" / "+state.aiData.nodes.length+" 个节点";
+  const key=JSON.stringify([q,service,filter,rows]);
+  if(state.aiRowKey===key) return;
+  state.aiRowKey=key;
+  const elements=rows.map(n=>{
+    const tr=aiElement("tr");
+    const name=aiElement("td",n.name);
+    name.title=n.name;
+    tr.append(name,aiElement("td",n.ms?n.ms+" ms":n.ready?"未通过":"待测"),
+      aiElement("td",n.delays.map(ms=>ms||"×").join("  ·  ")||"—","ai-history"));
+    for(const s of Object.keys(checkLabels)){
+      const sample=n.services[s], status=sampleState(sample);
+      const td=aiElement("td");
+      if(sample){
+        const button=aiElement("button",sampleText(sample),"ai-sample "+status);
+        button.type="button";
+        button.setAttribute("aria-label",n.name+" "+s+" "+sampleText(sample)+" 查看探测详情");
+        button.title=time(sample.at)+" · "+checkLabels[s].map((label,i)=>label+" "+(sample.checks[i]?sample.checks[i]+" ms":checkErrors[sample.issues?.[i]]||"未通过")).join(" / ");
+        button.append(aiElement("small",time(sample.at,shortTime)));
+        button.addEventListener("click",()=>showAIResult(n,s,sample));
+        td.append(button);
+      }else td.append(aiElement("span","待测","ai-muted"));
+      tr.append(td);
+    }
+    return tr;
+  });
+  if(!elements.length){
+    const tr=aiElement("tr"),td=aiElement("td","没有符合条件的节点","empty");
+    td.colSpan=6;tr.append(td);elements.push(tr);
+  }
+  $("ai-rows").replaceChildren(...elements);
+}
+for(const id of ["ai-filter","ai-sort","ai-state-filter"]){
+  $(id).addEventListener(id==="ai-filter"?"input":"change",()=>{
+    renderAINodes();
+    $("ai-rows").closest(".table-wrap").scrollTop=0;
+  });
+}
+
+function openPicker(service) {
+  const snapshot=state.aiData;
+  const item=snapshot.services.find(s=>s.name===service);
+  if(!snapshot.nodes.length || state.aiSaving || (!item && service!=="all")) return;
+  state.choice={service,expected:item?item.pin:snapshot.master,target:null,nodes:snapshot.nodes};
+  $("ai-picker-title").textContent=(item?service:"全部 AI 网站")+" · 手动选择";
+  $("ai-picker-note").textContent=item?"仅影响该服务。探测失败时仍会保留你选的节点。":
+    "统一选择优先。恢复分服务设置后，各服务会继续使用之前的选择。";
+  $("ai-search").value="";
+  $("ai-confirmation").textContent="仅影响新连接。订阅移除所选节点后将恢复自动。";
+  $("ai-apply").disabled=true;
+  $("ai-notice").hidden=true;
+  renderPicker();
+  $("ai-picker").showModal();
+  $("ai-search").focus();
+}
+function renderPicker(){
+  const choice=state.choice;
+  const q=$("ai-search").value.trim().toLowerCase();
+  const score=n=>n.services[choice.service]?.score;
+  const rows=choice.nodes.filter(n=>n.name.toLowerCase().includes(q))
+    .sort((a,b)=>(score(a)||Infinity)-(score(b)||Infinity)||(a.ms||Infinity)-(b.ms||Infinity));
+  const content=rows.map(n=>{
+    const row=aiElement("label");
+    const option=aiElement("input");
+    option.type="radio";
+    option.name="aiNode";
+    option.checked=n.name===choice.target;
+    const label=aiElement("span",n.name+(n.name===choice.expected?" · 已固定":""));
+    const test=score(n);
+    const ok=!!test || (choice.service==="all" && n.ms);
+    const detail=test?test+" ms · 服务通过":!n.ms?"基础探测未通过":choice.service==="all"?n.ms+" ms · 基础":
+       n.services[choice.service]?sampleText(n.services[choice.service]):n.ms+" ms · 服务未测";
+    row.append(option,label,aiElement("small",detail,ok?"ai-pass":"ai-fail"));
+    option.addEventListener("change",()=>{
+      choice.target=n.name;
+      $("ai-apply").disabled=n.name===choice.expected;
+      $("ai-confirmation").textContent="已选 "+n.name+(ok?"":"。该节点尚未通过检测，固定后可能暂时无法访问。");
+    });
+    return row;
+  });
+  $("ai-options").replaceChildren(...(content.length?content:[aiElement("p","没有匹配的节点","empty")]));
+}
+async function saveChoice(service,expected,target){
+  if(state.aiSaving) return;
+  state.aiSaving=true;
+  state.controller?.abort();
+  state.request++;
+  state.busy=false;
+  $("ai-picker").close();
+  const note=$("ai-notice");
+  note.hidden=false;
+  note.textContent="正在应用选择…";
+  try{
+    const response=await fetch("/api/ai/selection",{method:"POST",
+      headers:{"Content-Type":"application/json","X-Flow-Action":"select"},
+      body:JSON.stringify({service,expected,target})});
+    if(!response.ok) throw new Error(String(response.status));
+    const data=await response.json();
+    if(state.ai) renderAI(data);
+    note.textContent=(service==="all"?"AI 网站":service)+(target?" 已固定到 "+target:service==="all"?" 已恢复分服务设置":" 已恢复自动选优")+"，新连接生效。";
+  }catch(error){
+    note.textContent=error.message==="409"?"节点或选择已变化，已重新读取，请再选一次。":"无法确认切换结果，请查看当前出口。";
+    if(state.ai) refresh();
+  }finally{state.aiSaving=false;}
+}
+$("ai-master-pick").addEventListener("click",()=>openPicker("all"));
+$("ai-master-auto").addEventListener("click",()=>saveChoice("all",state.aiData.master,null));
+$("ai-search").addEventListener("input",()=>{
+  state.choice.target=null;
+  $("ai-apply").disabled=true;
+  $("ai-confirmation").textContent="从候选列表中选择一个节点。";
+  renderPicker();
+});
+$("ai-cancel").addEventListener("click",()=>$("ai-picker").close());
+$("ai-apply").addEventListener("click",()=>{
+  const {service,expected,target}=state.choice;
+  if(target) saveChoice(service,expected,target);
+});
+
+$("ai-toggle").addEventListener("click",async()=>{
+  if(state.aiSaving || typeof state.aiData?.control!=="boolean") return;
+  const enabled=!state.aiData.control && !state.aiData.error;
+  const prompt=state.aiData.can_restore?(enabled?"启用 Flow 接管并加载分流策略？":"关闭 Flow 接管并重新加载 OpenClash 的原运行配置？已有的第三方覆写仍然生效。"):
+    (enabled?"恢复自动探测和选优？":"暂停自动探测和选优？自动出口将交回路由器，保留手动固定和原有覆写。");
+  if(!confirm(prompt+(state.aiData.can_restore?" 配置重载可能短暂影响连接。":""))) return;
+  state.aiSaving=true;
+  state.controller?.abort();
+  state.request++;
+  state.busy=false;
+  $("ai-toggle").disabled=true;
+  $("ai-integration").textContent="正在应用并检查配置…";
+  try{
+    const response=await fetch("/api/ai/control",{method:"POST",
+      headers:{"Content-Type":"application/json","X-Flow-Action":"control"},
+      body:JSON.stringify({enabled})});
+    if(!response.ok) throw new Error();
+    renderAI(await response.json());
+  }catch{
+    $("ai-integration").textContent="操作未确认，请核对 OpenClash 状态。";
+  }finally{
+    state.aiSaving=false;
+    $("ai-toggle").disabled=false;
+    refresh();
+  }
+});
+
+$("anytls-toggle").addEventListener("change",async event=>{
+  const current=state.aiData?.anytls, mode=event.target.value;
+  if(!current || state.aiSaving || mode===current.mode) return;
+  event.target.value=current.mode;
+  const question=mode==="auto"?"确认开启自动修复？原配置和只改 SNI 都失败时，将尝试跳过代理服务器证书校验，无法确认服务器身份，可能泄露代理凭据。检测通过后也会对该节点的业务连接生效。":
+    mode==="observe"?"切换到仅检测？恢复订阅原值，仅做保留证书校验的对照测试。":
+    "关闭兼容检测并撤销修复？部分节点可能无法连接。";
+  if(!confirm(question+" 配置重载可能短暂影响连接。")) return;
+  state.aiSaving=true;
+  state.controller?.abort();
+  state.request++;
+  state.busy=false;
+  $("anytls-toggle").disabled=true;
+  $("ai-toggle").disabled=true;
+  const note=$("ai-notice");
+  note.hidden=false;
+  note.textContent="正在应用 AnyTLS 设置…";
+  try{
+    const response=await fetch("/api/ai/anytls",{method:"POST",
+      headers:{"Content-Type":"application/json","X-Flow-Action":"anytls"},
+      body:JSON.stringify({mode})});
+    if(!response.ok) throw new Error();
+    renderAI(await response.json());
+    note.textContent="已更新兼容模式，正在核对配置。";
+  }catch{
+    note.textContent="未能确认应用结果，请核对当前状态。";
+  }finally{
+    state.aiSaving=false;
+    refresh();
+  }
+});

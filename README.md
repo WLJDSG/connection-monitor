@@ -1,6 +1,23 @@
 # Flow · 家庭网络
 
-在 NAS 上运行的 Docker 面板，通过 Mihomo 的只读连接接口每秒采样。网页展示实时与历史连接、设备和出口排行、上下行趋势，历史默认保留 14 天。
+在 NAS 上运行的 Docker 面板，通过 Mihomo 的连接接口每秒只读采样。可选的 AI 自动选优通过独立线程管理三个专用策略组。网页展示实时与历史连接、设备和出口排行、上下行趋势，历史默认保留 14 天。
+
+## AI 节点和 OpenClash
+
+同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.0`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
+
+| 模板 | 默认行为 |
+| --- | --- |
+| `compose.router.yaml` | 本机 OpenClash，使用 UCI 自动识别，启用内存接管 |
+| `compose.nas-full.yaml` | NAS 连接远端控制器，使用只读挂载的运行配置，启用内存接管 |
+| `compose.nas-api.yaml` | NAS 只连接控制器，检测和推荐，不切换 |
+| `compose.yaml` | 兼容原有凭证和历史挂载。默认 `FLOW_AI_MODE=off`，观察用 `observe`，已有匹配分组可用 `auto` |
+
+打开 `/#ai`。首次和每小时针对全部候选检测三个服务，包括基础探测失败的节点。每 10 分钟按各服务复测前 20 名和当前出口，自动模式约每分钟复测当前出口。并发最多 6 项，最近 70 分钟内的结果参与统计。节点集合或测速历史整体重置会触发重新检测。手动固定优先于自动，统一选择优先于单项。恢复分服务设置保留原单项偏好。提速需要同轮与近期中位数均改善超过 20 ms，故障会复核备用。已有连接不主动断开。
+
+卡片以全部候选为分母，区分通过、部分响应、失败和待测或过期。点击每一格查看具体检查和时间。HEAD 仅验证公开入口，不带用户凭证。未登录 API 的预期状态只表示接口有响应。Claude 登录页需要浏览器验证时不会误判通过。AI 记录保存在数据卷的 `ai-routes.json`。写入端点使用面板认证、来源校验和指定请求头。请只授权可信操作者登录。
+
+完整接管模式在「AI 节点」提供 AnyTLS 兼容检测。默认仅检测，订阅更新后自动识别新节点和参数变化。自动修复可能跳过代理服务器证书校验，须先了解 [风险与适用范围](ROUTER.md#anytls-自动兼容检测)。关闭兼容检测会撤销修复，保留其他接管功能。
 
 ## 项目、数据和凭证
 
@@ -38,7 +55,7 @@ sudo install -d -m 2750 -o "$(id -u)" -g 65532 data/credentials/miwifi
 
 1. 将现有 Mihomo 密钥和网页密码分别写到 `data/credentials/mihomo-token` 和 `data/credentials/web-password`。文件归 NAS 管理账号所有，组设为 `65532`，权限为 `0440`。先核对目录无额外继承 ACL。
 2. 复制 `.env.example` 到 `.env`，填写 Mihomo 地址、面板用户名和监听地址。默认使用项目下的 `data/history/` 和 `data/credentials/`。若需指定其他路径，可设置 `MONITOR_DATA_DIR` 和 `MONITOR_SECRET_DIR`。默认绑定 NAS 的回环地址。家庭局域网访问时可将 `BIND_IP` 设为 NAS 内网 IP。
-3. 执行 `sudo docker compose up -d --build`。现有 NAS 部署同时使用主路由采集，因此日常启停和重建都带上两个 Compose 文件，见下方说明。
+3. 执行 `sudo docker compose up -d --build`。如需主路由采集，请按下方说明追加对应的 Compose 文件。
 
 启用主路由采集后，面板约每 20 秒读取在线设备表，同步路由器提供的设备名称，并记录 IP 与设备的归属时间。实时连接可显示刚采到的设备名，历史连接只按其开始时间匹配已观测的归属。设备排行和应用流量的设备筛选只在整分钟归属明确时分到对应设备；采集前、采集中断、IP 换机过渡或有冲突的时间段保留原 IP。Mihomo 内核连接单独显示，不匹配客户端设备。
 
@@ -50,11 +67,11 @@ sudo install -d -m 2750 -o "$(id -u)" -g 65532 data/credentials/miwifi
 - 每次采样相减后按分钟累计。进程启动时先建立基线，已有连接的累计值仍能在明细里看到。采集暂停期间的数据可能在恢复时集中计入。
 - 连接消失后，用最后观测时间近似结束时间。两次采样之间建立并关闭的连接、结束前的尾量和完全绕过 Mihomo 的流量可能漏记。现有分钟日志没有单条连接数据，无法导入成历史明细。
 - HTTPS 通常提供域名及端口，网页路径和查询参数不可见。BT 对端经常只有 IP。服务商可能采用自己的计费方式。
-- 容器只发送 Mihomo `GET /connections`。浏览器无需接触控制器密钥。服务不会切换订阅或代理节点。
+- 基础流量采集仅读取 Mihomo `GET /connections`。完整接管还会向已授权的控制器加载内存配置、探测节点和切换策略组。浏览器无需接触控制器密钥。
 
 ## 从 GHCR 启动
 
-镜像地址为 `ghcr.io/wljdsg/connection-monitor:1.4.5`。公开镜像可直接拉取，无需登录 GitHub 或 GHCR。Docker 会自动选择匹配的架构，支持 x86-64 NAS（`linux/amd64`）和运行 64 位系统的斐讯 N1（`linux/arm64`）。已有 N1 部署可将 `.env` 的 `MONITOR_IMAGE` 更新到此版本，再执行下面的两条 Compose 命令。
+以下示例用于基础流量监控。镜像支持 `linux/amd64` 和 `linux/arm64`。要开启 OpenClash 接管，请使用 [路由器或 NAS 完整接管模板](ROUTER.md)。已有部署请保留原有数据卷和凭据，按模板更新 `MONITOR_IMAGE` 或 `FLOW_IMAGE`，避免覆盖现有 `.env`。
 
 ```sh
 git clone https://github.com/WLJDSG/connection-monitor.git

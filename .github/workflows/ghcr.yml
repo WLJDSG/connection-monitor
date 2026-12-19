@@ -16,7 +16,10 @@ jobs:
       - uses: actions/checkout@v6
       - name: Run offline checks
         run: |
-          python3 -m unittest -v test_monitor
+          python3 -m venv "$RUNNER_TEMP/checks"
+          source "$RUNNER_TEMP/checks/bin/activate"
+          python3 -m pip install --no-deps PyYAML==6.0.3
+          python3 -m unittest -v test_monitor test_ai_routes test_router_flow
           node --check web/app.js
       - uses: docker/setup-qemu-action@v3
         with:

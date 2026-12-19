@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
+import ai_routes
 import device_identity
 import main_router
 from services import identify
@@ -25,7 +26,9 @@ BASE = Path(__file__).parent
 DB = Path(os.getenv("DATA_DIR", "/data")) / "traffic.sqlite3"
 INTERVAL = max(0.5, float(os.getenv("POLL_SECONDS", "1")))
 RETENTION = max(1, min(90, int(os.getenv("RETENTION_DAYS", "14"))))
-API = os.environ["MIHOMO_URL"].rstrip("/")
+API = os.getenv("MIHOMO_URL", "").rstrip("/")
+LOCAL = os.getenv("FLOW_OPENCLASH") == "local"
+REMOTE = os.getenv("FLOW_OPENCLASH") == "remote"
 ALIASES = json.loads(os.getenv("DEVICE_ALIASES") or "{}")
 DEVICE_TYPES = json.loads(os.getenv("DEVICE_TYPES") or "{}")
 INTERNAL = "@mihomo"
@@ -554,16 +557,79 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        self.close_connection = True
+        path = urlsplit(self.path).path
+        action = {"/api/ai/selection":"select", "/api/ai/control":"control",
+                  "/api/ai/anytls":"anytls"}.get(path)
+        if not action:
+            return self.send(404, b"Not found", "text/plain")
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), self.server.authorization):
+            return self.send(401, b"Authentication required", "text/plain", authenticate=True)
+        origin = self.headers.get("Origin")
+        if (self.headers.get("X-Flow-Action") != action or
+                self.headers.get_content_type() != "application/json" or
+                self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin" or
+                (origin and origin not in ("http://" + self.headers.get("Host", ""),
+                                            "https://" + self.headers.get("Host", "")))):
+            return self.send(403, b"Forbidden", "text/plain")
+        optimizer = getattr(self.server, "optimizer", None)
+        if not optimizer or optimizer.mode != "auto":
+            return self.send(403, b"Read only", "text/plain")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 4096 or self.headers.get("Transfer-Encoding"):
+                raise ValueError
+            self.connection.settimeout(8)
+            data = json.loads(self.rfile.read(size))
+            if action in ("control","anytls"):
+                if not optimizer.router:
+                    return self.send(403, b"Unavailable", "text/plain")
+                if action == "anytls":
+                    if (not isinstance(data, dict) or set(data) != {"mode"} or
+                            data["mode"] not in ("off", "observe", "auto")):
+                        raise ValueError
+                elif not isinstance(data, dict) or set(data) != {"enabled"} or type(data["enabled"]) is not bool:
+                    raise ValueError
+            elif (not isinstance(data, dict) or set(data) != {"service", "expected", "target"} or
+                    not isinstance(data["service"], str) or
+                    any(x is not None and (not isinstance(x, str) or not x) for x in data.values())):
+                raise ValueError
+        except (ValueError, OSError, RecursionError):
+            return self.send(400, b"Invalid request", "text/plain")
+        try:
+            if action == "anytls":
+                result = optimizer.change_anytls(**data)
+            elif action == "control":
+                result = optimizer.toggle(**data)
+            else:
+                result = optimizer.change(**data)
+        except ValueError:
+            return self.send(409, b"Invalid or changed selection", "text/plain")
+        except Exception as exc:
+            logging.warning("Selection pending verification (%s)", type(exc).__name__)
+            return self.send(503, b"Check current selection", "text/plain")
+        body = json.dumps(dict(result, router=main_router.enabled()), ensure_ascii=False).encode()
+        self.send(200, body, "application/json; charset=utf-8")
+
     def do_GET(self):
         request = urlsplit(self.path)
         if request.path == "/health":
             self.send(200, b"ok", "text/plain")
             return
+        optimizer = getattr(self.server, "optimizer", None)
+        if request.path == "/health/ai":
+            ok = optimizer and optimizer.healthy()
+            self.send(200 if ok else 503, b"ok" if ok else b"waiting", "text/plain")
+            return
         authorization = self.headers.get("Authorization", "")
         if not hmac.compare_digest(authorization.encode(), self.server.authorization):
             self.send(401, b"Authentication required", "text/plain", authenticate=True)
             return
-        if request.path == "/api/dashboard":
+        if request.path == "/api/ai":
+            view = dict(optimizer.public_view(), router=main_router.enabled()) if optimizer else {"mode": "off"}
+            self.send(200, json.dumps(view, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif request.path == "/api/dashboard":
             self.send(200, json.dumps(dashboard(parse_qs(request.query)), ensure_ascii=False).encode(),
                       "application/json; charset=utf-8")
         elif request.path in ASSETS:
@@ -577,14 +643,27 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global API
+    if LOCAL or REMOTE:
+        import router_flow
+    if LOCAL:
+        API, key, _ = router_flow.discover()
+    else:
+        key = secret("MIHOMO_SECRET_FILE")
     endpoint = urlsplit(API)
     if endpoint.scheme not in ("http", "https") or not endpoint.hostname or endpoint.username or endpoint.query:
         raise ValueError("MIHOMO_URL must be a bare HTTP(S) endpoint")
     account = os.getenv("WEB_USER", "monitor")
+    if (LOCAL or REMOTE or os.getenv("FLOW_OPENCLASH") == "api") and not os.getenv("WEB_PASSWORD_FILE"):
+        import secrets
+        file = DB.parent / "web-password"
+        if not file.exists():
+            with os.fdopen(os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
+                out.write(secrets.token_urlsafe(24) + "\n")
+        os.environ["WEB_PASSWORD_FILE"] = str(file)
     password = secret("WEB_PASSWORD_FILE")
-    key = secret("MIHOMO_SECRET_FILE")
     initialize()
-    server = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8080"))), Handler)
+    server = ThreadingHTTPServer((os.getenv("FLOW_LISTEN", "127.0.0.1" if LOCAL else "0.0.0.0"), int(os.getenv("PORT", "8080"))), Handler)
     server.authorization = b"Basic " + base64.b64encode(f"{account}:{password}".encode())
     if os.getenv("TLS_CERT_FILE"):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -594,6 +673,18 @@ def main():
     if main_router.enabled():
         opener = build_opener(ProxyHandler({}), NoRedirect())
         threading.Thread(target=main_router.collect, args=(connect, opener, RETENTION), daemon=True).start()
+    mode = os.getenv("FLOW_AI_MODE", "off")
+    if mode in ("observe", "auto"):
+        client = ai_routes.Controller(API, key, build_opener(ProxyHandler({}), NoRedirect()))
+        integration = (router_flow.Integration(client, DB.parent, remote=REMOTE)
+                       if (LOCAL or REMOTE) and mode == "auto" else None)
+        if REMOTE and mode == "auto" and os.getenv("FLOW_HOME_POLICY") == "1":
+            from home_policy import HomeIntegration
+            integration = HomeIntegration(client, DB.parent, remote=True)
+        if not (LOCAL or REMOTE) and mode == "auto" and os.getenv("FLOW_AI_ALLOW_PAUSE") == "1":
+            integration = ai_routes.RemotePause(client, DB.parent)
+        server.optimizer = ai_routes.Optimizer(client, DB.parent, mode, integration)
+        threading.Thread(target=server.optimizer.run, daemon=True).start()
     server.serve_forever()
 
 
