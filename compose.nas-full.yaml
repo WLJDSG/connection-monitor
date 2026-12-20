@@ -1,7 +1,7 @@
 name: flow-nas
 services:
   flow:
-    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.0}"
+    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.1}"
     pull_policy: missing
     ports:
       - "${BIND_IP:-127.0.0.1}:${WEB_PORT:-8127}:8080"

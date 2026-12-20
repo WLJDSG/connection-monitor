@@ -44,6 +44,18 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(len(data["rankings"]["device"]), 6)
                 self.assertEqual(sum(row["download"] for row in data["timeline"]), minutes * 16 * 2)
 
+    def test_routes_include_all_exits_in_window(self):
+        minute = 1999999999 // 60 * 60
+        with self.db:
+            self.db.executemany("INSERT INTO traffic VALUES (?, 'device', ?, ?, ?)",
+                                [(minute, f"proxy-{i}", 10, 20) for i in range(8)] +
+                                [(minute, "DIRECT", 2, 3), (minute, "未知", 1, 0),
+                                 (minute, "REJECT", 0, 2), (minute - 7200, "DIRECT", 0, 100)])
+        data = app.dashboard({"hours": ["1"], "source": ["mihomo"]})
+        self.assertEqual(len(data["rankings"]["node"]), 6)
+        self.assertEqual(data["routes"], {"proxy": 240, "direct": 5, "other": 3})
+        self.assertEqual(sum(data["routes"].values()), sum(data["totals"].values()))
+
     def test_idle_and_restart(self):
         self.record(1999990000, self.item)
         self.record(1999991000, self.item)

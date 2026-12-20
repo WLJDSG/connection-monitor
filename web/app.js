@@ -377,6 +377,25 @@ function renderMainRouter(router) {
     return row;
   }));
 }
+function renderRoutes(routes, total) {
+  const box = $("routes");
+  box.hidden = !routes;
+  if (!routes) return;
+  const items = [];
+  for (const [key, label] of [["proxy", "代理"], ["direct", "直连"], ["other", "其他"]]) {
+    const value = routes[key];
+    if (key === "other" && !value) continue;
+    const item = element("div", null, "route-" + key);
+    const share = total ? value / total * 100 : 0;
+    const percent = share > 0 && share < 0.1 ? "<0.1" :
+      share > 99.9 && share < 100 ? ">99.9" : Number(share.toFixed(1));
+    item.append(element("span", label), element("strong", bytes(value)), element("small", percent + "%"));
+    if (key === "other") item.title = "出口未知、拦截或未转发";
+    items.push(item);
+  }
+  box.replaceChildren(...items);
+}
+
 function paint(data) {
   const router = state.router && data.main_router;
   $("router-tab").hidden = !data.main_router;
@@ -399,6 +418,7 @@ function paint(data) {
   notice(status.error || (!online ? "正在等待采集数据，可先查看历史记录。" : ""));
   const totals = router || data.totals;
   metric("total",totals.download+totals.upload);
+  renderRoutes(router ? null : data.routes, totals.download + totals.upload);
   metric("download",totals.download);
   metric("upload",totals.upload);
   $("active").textContent = fmtNumber.format(router?router.devices.length:data.active);

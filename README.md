@@ -2,9 +2,11 @@
 
 在 NAS 上运行的 Docker 面板，通过 Mihomo 的连接接口每秒只读采样。可选的 AI 自动选优通过独立线程管理三个专用策略组。网页展示实时与历史连接、设备和出口排行、上下行趋势，历史默认保留 14 天。
 
+Mihomo 概览按所选时间段显示代理和直连的流量及占比。用量为上传与下载之和，按连接的实际出口统计，包含排行之外的节点。DIRECT 计入直连，未知、拦截等出口有用量时单列为「其他」。已有分钟记录可直接统计，无需迁移。主路由独立计量。
+
 ## AI 节点和 OpenClash
 
-同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.0`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
+同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.1`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
 
 | 模板 | 默认行为 |
 | --- | --- |

@@ -473,17 +473,29 @@ def dashboard(query):
             SELECT c.* FROM hits JOIN connections c ON c.rowid=hits.rid ORDER BY hits.priority {direction}, hits.id
         """, (*args, (page - 1) * 50))]
         active = db.execute("SELECT count(*) FROM connections WHERE ended IS NULL").fetchone()[0]
-        totals = dict(db.execute("""
-            SELECT coalesce(sum(upload),0) AS upload, coalesce(sum(download),0) AS download
-            FROM traffic WHERE minute >= ? AND minute < ?
-        """, (start_bucket, end_bucket)).fetchone())
-        rankings = {}
-        for field, dimension in (("device", "minute_device(device, minute)"), ("node", "node")):
-            rankings[field] = [dict(row) for row in db.execute(f"""
-                SELECT {dimension} AS label, sum(upload) AS upload, sum(download) AS download
-                FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1
-                ORDER BY sum(upload+download) DESC, label LIMIT 6
-            """, (start_bucket, end_bucket))]
+        nodes = [dict(row) for row in db.execute("""
+            SELECT node AS label, sum(upload) AS upload, sum(download) AS download
+            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY node
+            ORDER BY sum(upload+download) DESC, node
+        """, (start_bucket, end_bucket))]
+        totals = {key: sum(row[key] for row in nodes) for key in ("upload", "download")}
+        # Classify the actual exit before truncating the leaderboard.
+        routes = {"proxy": 0, "direct": 0, "other": 0}
+        for row in nodes:
+            node = row["label"]
+            if node == "DIRECT":
+                kind = "direct"
+            elif not node or node in (UNKNOWN, "REJECT", "REJECT-DROP", "REJECT_DROP", "PASS"):
+                kind = "other"
+            else:
+                kind = "proxy"
+            routes[kind] += row["upload"] + row["download"]
+        rankings = {"node": nodes[:6]}
+        rankings["device"] = [dict(row) for row in db.execute("""
+            SELECT minute_device(device, minute) AS label, sum(upload) AS upload, sum(download) AS download
+            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1
+            ORDER BY sum(upload+download) DESC, label LIMIT 6
+        """, (start_bucket, end_bucket))]
         for row in rankings["device"]:
             key = row["label"]
             if key in lookup.addresses and key not in lookup.names and key not in ALIASES:
@@ -534,7 +546,7 @@ def dashboard(query):
         row["application"], row["application_basis"] = identify(
             row["domain"], row["ip"], row["port"], row["process"], row["inbound"]
         )
-    return {"rows": rows, "total": total, "page": page, "totals": totals,
+    return {"rows": rows, "total": total, "page": page, "totals": totals, "routes": routes,
             "active": active, "rankings": rankings, "options": options,
             "timeline": timeline, "step": step, "from": start, "to": end, "aliases": aliases,
             "app_tracking_since": since["value"] if since else None, "application_detail": app_detail,
