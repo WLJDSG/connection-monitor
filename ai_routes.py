@@ -43,13 +43,26 @@ class SetupError(Exception):
     """Fixed, safe to display setup messages only."""
 
 
+def region_members(live):
+    # Exclude the automatic pool itself from the manual reachability check.
+    return {g: live[g]["all"] for g in live.get(PARENT, {}).get("all", [])[1:]
+            if live.get(g, {}).get("type") == "Selector" and live[g].get("all")}
+
+
+def failed_baseline(live, node):
+    group = live.get(POOL, {})
+    history = live.get(node, {}).get("extra", {}).get(group.get("testUrl"), {}).get("history", [])
+    return (len(history) >= 2 and all(x["delay"] == 0 and 0 <= time.time()-stamp(x) < 600
+                                      for x in history[-2:]))
+
+
 def validate_groups(live):
     pool = live.get(POOL, {})
     nodes = set(pool.get("all", []))
     master = live.get(PARENT, {})
     if (pool.get("type") != "URLTest" or not pool.get("testUrl") or not nodes or
             master.get("type") != "Selector" or master.get("all", [])[:1] != [POOL] or
-            not nodes.issubset(master.get("all", []))):
+            not nodes.issubset(set(master.get("all", [])).union(*region_members(live).values()))):
         raise SetupError("未找到匹配的 AI 分组，请检查接管配置或使用仅检测模式")
     for s in CHECKS:
         for group, first in [(PREFIX+s, PARENT), (PREFERENCE+s, POOL)]:
@@ -198,6 +211,27 @@ class Controller:
         live = self.snapshot()
         validate_groups(live)
         group = live[name]
+        if (service == "all" and target in live[POOL]["all"] and target not in group["all"]
+                and group["now"] == expected):
+            matches = [g for g, members in region_members(live).items() if target in members]
+            if len(matches) != 1:
+                raise ValueError("missing or ambiguous region")
+            region = matches[0]
+            previous = live[region]["now"]
+            if previous != target:
+                self._write(region, target)
+            if expected != region:
+                try:
+                    if self.snapshot()[PARENT]["now"] != expected:
+                        raise ValueError("global selection changed")
+                    self._write(PARENT, region)
+                except Exception:
+                    current = self.snapshot()
+                    if (previous != target and current[region]["now"] == target
+                            and current[PARENT]["now"] != region):
+                        self._write(region, previous)
+                    raise
+            return
         if (group.get("type") != "Selector" or group["now"] != expected or
                 target not in group["all"] or
                 (target != POOL and target not in live[POOL]["all"])):
@@ -220,7 +254,8 @@ class Controller:
         validate_groups(live)
         group = live[name]
         if (live[PREFERENCE + service]["now"] != preference or
-                (not manual and preference != POOL and target != preference) or
+                (not manual and preference != POOL and target != preference and
+                 not (target == PARENT and region_members(live) and failed_baseline(live, preference))) or
                 group.get("type") != "Selector" or group["now"] != old or
                 (live[PARENT]["now"] != POOL) != manual or target not in group["all"] or
                 (target != PARENT and (manual or target not in live[POOL]["all"]))):
@@ -571,7 +606,9 @@ class Optimizer:
             elif pin != POOL:
                 target = pin
                 checked = valid.get(pin)
-                if (checked and not checked[-1]["ms"]) or (pool[pin]["ready"] and not pool[pin]["ms"]):
+                if region_members(live) and failed_baseline(live, pin):
+                    target, why = PARENT, "固定节点连续两次测速失败，暂用自动选择"
+                elif (checked and not checked[-1]["ms"]) or (pool[pin]["ready"] and not pool[pin]["ms"]):
                     why = "探测未通过，仍保留手动选择"
                 else:
                     why = "已手动固定" if pin in scores else "手动固定，等待复检"

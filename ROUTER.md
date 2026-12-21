@@ -1,4 +1,4 @@
-# Flow 1.8.1 · Docker 部署与恢复
+# Flow 1.8.2 · Docker 部署与恢复
 
 一台 Mihomo 控制器只启用一个 Flow 接管实例。每位使用者单独部署，数据和密码保存在各自的 Docker 卷。面板只有管理员账号，请勿对不受信任的用户开放。镜像无需特权、Docker 套接字或 OpenClash 写权限。
 
@@ -10,10 +10,10 @@
 
 ## 1. 加载镜像
 
-从仓库根目录运行对应模板。默认使用公开镜像 `ghcr.io/wljdsg/connection-monitor:1.8.1`，支持 AMD64 和 ARM64。首次启动自动拉取，也可预先拉取。
+从仓库根目录运行对应模板。默认使用公开镜像 `ghcr.io/wljdsg/connection-monitor:1.8.2`，支持 AMD64 和 ARM64。首次启动自动拉取，也可预先拉取。
 
 ```sh
-docker pull ghcr.io/wljdsg/connection-monitor:1.8.1
+docker pull ghcr.io/wljdsg/connection-monitor:1.8.2
 ```
 
 如使用 AMD64 离线包，在解压目录运行以下命令。后续 Compose 命令在同一终端执行，或把 `FLOW_IMAGE` 写入该部署目录的 `.env`。
@@ -44,7 +44,7 @@ docker run -d --name flow --restart unless-stopped --network host --init \
   -v flow-data:/data \
   --mount type=bind,src=/etc/config/openclash,dst=/run/openclash.uci,readonly \
   --mount type=bind,src=/etc/openclash,dst=/openclash,readonly \
-  "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.1}"
+  "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.2}"
 docker exec flow cat /data/web-password
 ```
 
@@ -111,6 +111,9 @@ Flow 使用独立的内联提供者 `flow-anytls-probes-v1`，不会把测试副
 
 - `direct` 匹配域名后缀，`direct_exact` 精确匹配，`direct_cidrs` 添加不做 DNS 查询的直连网段。显式直连排在 AI 规则之前。
 - `proxy` 将指定域名后缀交给普通代理组。开启 `default_proxy` 只更换末尾 MATCH 或 FINAL 规则的出口，原有分流仍保留。普通组首选自动测速，也可在 Mihomo 策略面板固定节点。
+- `ai_regions` 可填地区关键词，例如 `["日本", "新加坡", "美国"]`。按列表顺序匹配节点名，未匹配的放入「其他」。AI 和已启用的普通代理组只显示自动和地区，两个入口共用地区内的节点选择。Flow 统一选节点时也会选中对应地区。
+- 启用地区分组后，手动地区节点连续两次测速失败时优先切到同地区连续两次通过的节点。没有同地区备选时，自动组当前节点连续两次通过才会切回自动。分服务固定节点连续两次失败会暂用自动，保留偏好。切换速度取决于测速周期。
+- `excluded_nodes` 按完整节点名从 Flow 生成的组排除节点，保留原订阅。此项和 `ai_regions` 仅支持内联节点，使用代理提供者时请省略这两项。默认保持原有平铺列表。
 - `ai_domains` 扩展每个服务的后缀列表。默认不把全部 Google 服务并入 Gemini。
 - `dns.real_ip` 追加 fake-ip 排除项和已有嗅探器的跳过域名。`nameserver_policy` 为指定域名配置解析服务器。`proxy_resolvers` 指定节点解析服务器。`remove_fallback`、`ipv6`、`store_fake_ip` 均为可选布尔值。未指定项沿用原配置。
 

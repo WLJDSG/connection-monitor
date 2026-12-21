@@ -22,6 +22,7 @@ DOMAINS = {
     "Gemini": ["gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com"],
     "Claude": ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"],
 }
+REGION = a.PREFIX + "Region · "
 GENERAL = a.PREFIX + "Proxy"
 FAST = a.PREFIX + "Fast"
 MANAGED = {a.PARENT, a.POOL} | {p + s for s in a.CHECKS for p in (a.PREFERENCE, a.PREFIX)}
@@ -114,7 +115,8 @@ def render(raw, prefs):
     if not re.fullmatch(r"[\w .-]{1,32}", a.NAMESPACE) or a.NAMESPACE != a.NAMESPACE.strip():
         raise SetupError("请使用简短的中英文、数字、空格或横线作为分组前缀")
     if not isinstance(prefs, dict) or set(prefs) - {
-            "dns", "direct", "direct_exact", "direct_cidrs", "proxy", "default_proxy", "ai_domains"}:
+            "dns", "direct", "direct_exact", "direct_cidrs", "proxy", "default_proxy", "ai_domains",
+            "ai_regions", "excluded_nodes"}:
         raise SetupError("无法识别的策略项")
     doc = yaml.load(raw, Loader=Loader)
     if not isinstance(doc, dict) or str(doc.get("mode", "rule")).lower() != "rule":
@@ -126,11 +128,28 @@ def render(raw, prefs):
     providers = list(doc.get("proxy-providers") or {})
     if not inline and not providers:
         raise SetupError("运行配置未提供可用节点或节点提供者")
+    labels = strings(prefs.get("ai_regions", []))
+    excluded = prefs.get("excluded_nodes", [])
+    if not isinstance(excluded, list) or not all(isinstance(n, str) and n.strip() for n in excluded):
+        raise SetupError("排除节点应为完整名称列表")
+    if providers and (labels or excluded):
+        raise SetupError("地区分组和节点排除仅支持内联节点")
+    inline = [n for n in inline if n not in excluded]
+    if not inline and not providers:
+        raise SetupError("排除后没有可用节点")
+    regions = {}
+    if labels:
+        for node in inline:
+            label = next((x for x in labels if x in node), "其他")
+            regions.setdefault(REGION + label, []).append(node)
     general = prefs.get("default_proxy", False)
     if not isinstance(general, bool):
         raise SetupError("默认代理开关应为布尔值")
     reserved = MANAGED | ({GENERAL, FAST} if general or prefs.get("proxy") else set())
     occupied = {g["name"] for g in groups} | {x["name"] for x in doc.get("proxies") or []}
+    if set(regions) & reserved:
+        raise SetupError(COLLISION)
+    reserved = reserved | set(regions)
     if occupied & reserved or len(MANAGED) != 8:
         raise SetupError(COLLISION)
 
@@ -149,6 +168,10 @@ def render(raw, prefs):
 
     group(a.POOL)
     group(a.PARENT, a.POOL, False)
+    if regions:
+        groups[-1]["proxies"] = [a.POOL, *regions]
+        groups.extend(dict(name=name, type="select", proxies=members)
+                      for name, members in regions.items())
     for service in a.CHECKS:
         group(a.PREFERENCE + service, a.POOL)
         group(a.PREFIX + service, a.PARENT)
@@ -174,6 +197,8 @@ def render(raw, prefs):
         modules.append("普通代理")
         group(FAST)
         group(GENERAL, FAST, False)
+        if regions:
+            groups[-1]["proxies"] = [FAST, *regions]
         first += [f"DOMAIN-SUFFIX,{d},{GENERAL}" for d in domains(prefs.get("proxy", []))]
         if general:
             if not rules or not re.fullmatch(r"(?i)(?:MATCH|FINAL),[^,]+", rules[-1]):
@@ -182,6 +207,42 @@ def render(raw, prefs):
     doc["rules"] = list(dict.fromkeys(first)) + rules
     doc.setdefault("profile", {}).setdefault("store-selected", True)
     return doc, reserved, modules
+
+
+def guard_regions(api, live):
+    """Only act on active manual regions with two recent failed health checks."""
+    now = time.time()
+    for parent, pool in ((a.PARENT, a.POOL), (GENERAL, FAST)):
+        if parent not in live or pool not in live:
+            continue
+        region = live[parent]["now"]
+        if not region.startswith(REGION) or region not in a.region_members(live):
+            continue
+        if region == pool or live.get(region, {}).get("type") != "Selector":
+            continue
+        node = live[region]["now"]
+        url = live[pool]["testUrl"]
+
+        def recent(name):
+            history = live[name].get("extra", {}).get(url, {}).get("history", [])
+            return [x["delay"] for x in history[-2:] if 0 <= now-a.stamp(x) < 750]
+
+        if recent(node) != [0, 0]:
+            continue
+        allowed = set(live[pool]["all"])
+        good = {n: max(h) for n in allowed if len(h := recent(n)) == 2 and min(h) > 0}
+        local = good.keys() & set(live[region]["all"])
+        if local:
+            group, target = region, min(local, key=lambda n: (good[n], n))
+        elif live[pool]["now"] in good:
+            group, target = parent, pool
+        else:
+            continue
+        current = api.snapshot()
+        if (current[parent]["now"] == region and current[region]["now"] == node
+                and target in current[group]["all"]):
+            api._write(group, target)
+            live[group]["now"] = target
 
 
 class Integration:
@@ -202,6 +263,7 @@ class Integration:
         self.next_put = 0
         self.attempts = []
         self.applied_revision = 0
+        self.manage_regions = False
 
     def persist(self, enabled, applied, unverified=False):
         tmp = self.state.with_suffix(".tmp")
@@ -288,6 +350,8 @@ class Integration:
         if self.remote:
             extras = set(live) - listed - MANAGED - {GENERAL, FAST, "DIRECT", "REJECT", "REJECT-DROP",
                                                     "GLOBAL", "PASS", "PASS-RULE", "COMPATIBLE", "DNS"}
+            if MANAGED.issubset(live):
+                extras -= {g for g in a.region_members(live) if g.startswith(REGION)}
             if any(not live[n].get("provider-name") for n in extras):
                 raise SetupError(MISMATCH)
 
@@ -322,6 +386,8 @@ class Integration:
             raise SetupError("接管已关闭")
         try:
             self._ensure(live)
+            if self.manage_regions:
+                guard_regions(self.api, live)
             self.anytls.tick(live)
         except SetupError:
             raise
@@ -414,5 +480,6 @@ class Integration:
             self.validate_loaded(doc, live)
         self.anytls.activate(plan)
         self.applied_revision = self.anytls.revision
+        self.manage_regions = bool(prefs.get("ai_regions"))
         self.last = signature
         self.status = "已接管 · " + "、".join(modules)

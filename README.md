@@ -6,7 +6,7 @@ Mihomo 概览按所选时间段显示代理和直连的流量及占比。用量�
 
 ## AI 节点和 OpenClash
 
-同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.1`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
+同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.2`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
 
 | 模板 | 默认行为 |
 | --- | --- |

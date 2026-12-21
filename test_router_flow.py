@@ -82,6 +82,62 @@ config other
         self.assertRaises(a.SetupError,r.render,raw,{"dns":{"ipv6":"false"}})
         self.assertEqual(raw,self.path.read_text())
 
+    def test_region_policy(self):
+        raw = self.path.read_text()
+        doc, _, _ = r.render(raw, {"ai_regions":["east"], "default_proxy":True})
+        groups = {g["name"]:g["proxies"] for g in doc["proxy-groups"]}
+        self.assertEqual(groups[a.PARENT], [a.POOL,r.REGION+"east",r.REGION+"其他"])
+        self.assertEqual(groups[r.GENERAL][1:],groups[a.PARENT][1:])
+        self.assertEqual(groups[r.REGION+"其他"],["west"])
+        filtered, _, _ = r.render(raw, {"excluded_nodes":["east"]})
+        self.assertEqual(filtered["proxies"], doc["proxies"])
+        self.assertEqual(filtered["proxy-groups"][0],doc["proxy-groups"][0])
+        self.assertFalse(any("east" in g["proxies"] for g in filtered["proxy-groups"]
+                             if g["name"] in r.MANAGED))
+        self.assertRaises(a.SetupError,r.render,raw,{"excluded_nodes":["east","west"]})
+        self.assertRaises(a.SetupError,r.render,raw,{"ai_regions":"east"})
+        src = yaml.safe_load(raw)
+        src["proxy-providers"] = {"remote":{}}
+        self.assertRaises(a.SetupError,r.render,yaml.safe_dump(src),{"ai_regions":["east"]})
+
+    def test_manual_region_recovery(self):
+        region = r.REGION+"east"
+        live = {a.PARENT:dict(now=region,all=[a.POOL,region]),
+                a.POOL:dict(now="other",testUrl="url",all=["bad","backup","other"]),
+                region:dict(type="Selector",now="bad",all=["bad","backup"])}
+        def sample(ms):
+            return dict(delay=ms,time=a.datetime.now().astimezone().isoformat())
+        for n,ms in [("bad",0),("backup",90),("other",50)]:
+            live[n] = dict(extra={"url":dict(history=[sample(ms),sample(ms)])})
+        api = Mock()
+        api.snapshot.return_value = live
+        self.assertTrue(a.failed_baseline(live,"bad"))
+        r.guard_regions(api,live)
+        api._write.assert_called_once_with(region,"backup")
+        live[region]["now"]="bad"
+        live["backup"]["extra"]["url"]["history"]=[sample(0),sample(0)]
+        r.guard_regions(api,live)
+        api._write.assert_called_with(a.PARENT,a.POOL)
+        live[a.PARENT]["now"]=region
+        live["bad"]["extra"]["url"]["history"]=[sample(80),sample(0)]
+        api.reset_mock()
+        r.guard_regions(api,live)
+        api._write.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("FLOW_TEST_CORE"),"optional Mihomo binary")
+    def test_region_cycle(self):
+        (self.root/"policy.json").write_text(json.dumps({"ai_regions":["e"],"default_proxy":True}))
+        self.start_core()
+        manager = r.Integration(self.api,self.root,remote=True)
+        worker = a.Optimizer(self.api,self.root,"auto",manager)
+        self.assertRaises(a.SetupError,worker._context)
+        worker._context()
+        self.api.set_preference("all",a.POOL,"west")
+        self.assertEqual(a.leaf_of(self.api.snapshot(),a.PARENT),"west")
+        self.api.set_preference("all",r.REGION+"e",a.POOL)
+        worker.toggle(False)
+        self.assertFalse(r.MANAGED.intersection(self.api.snapshot()))
+
     def test_standalone(self):
         live = {"outside":{"type":"Http"}, "x":{"type":"Vmess"}, "direct":{"type":"Direct"},
                 "A":{"all":["x","B"]}, "B":{"all":["A","x","direct"]}}
