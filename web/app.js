@@ -142,6 +142,22 @@ function applicationCoverage(data) {
   return "";
 }
 
+const routeLabels = [["proxy", "代理"], ["direct", "直连"], ["other", "其他"]];
+
+function appendDeviceRoutes(button, routes, largest) {
+  const values = element("span", null, "device-routes");
+  const bar = element("span", null, "device-bar");
+  bar.setAttribute("aria-hidden", "true");
+  for (const [key, label] of routeLabels) {
+    if (key === "other" && !routes[key]) continue;
+    values.append(element("span", label + " " + bytes(routes[key]), "route-" + key));
+    const segment = element("span", null, "route-" + key);
+    segment.style.width = (routes[key] / Math.max(1, largest) * 100) + "%";
+    bar.append(segment);
+  }
+  button.append(values, bar);
+}
+
 function renderRanks() {
   const router = state.router && state.data?.main_router?.devices && state.data.main_router;
   const all = router ? router.devices : state.data?.rankings?.[state.rank] || [];
@@ -185,11 +201,15 @@ function renderRanks() {
         $("connections").scrollIntoView({block:"start"});
       }
     });
-    const bar = element("progress");
-    bar.value = row.upload + row.download;
-    bar.max = largest;
-    bar.setAttribute("aria-label", label + "的流量");
-    button.append(bar);
+    if (!router && state.rank === "device" && row.routes) {
+      appendDeviceRoutes(button, row.routes, largest);
+    } else {
+      const bar = element("progress");
+      bar.value = row.upload + row.download;
+      bar.max = largest;
+      bar.setAttribute("aria-label", label + "的流量");
+      button.append(bar);
+    }
     li.append(button);
     return li;
   }));
@@ -382,7 +402,7 @@ function renderRoutes(routes, total) {
   box.hidden = !routes;
   if (!routes) return;
   const items = [];
-  for (const [key, label] of [["proxy", "代理"], ["direct", "直连"], ["other", "其他"]]) {
+  for (const [key, label] of routeLabels) {
     const value = routes[key];
     if (key === "other" && !value) continue;
     const item = element("div", null, "route-" + key);

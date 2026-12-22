@@ -473,29 +473,36 @@ def dashboard(query):
             SELECT c.* FROM hits JOIN connections c ON c.rowid=hits.rid ORDER BY hits.priority {direction}, hits.id
         """, (*args, (page - 1) * 50))]
         active = db.execute("SELECT count(*) FROM connections WHERE ended IS NULL").fetchone()[0]
-        nodes = [dict(row) for row in db.execute("""
-            SELECT node AS label, sum(upload) AS upload, sum(download) AS download
-            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY node
-            ORDER BY sum(upload+download) DESC, node
-        """, (start_bucket, end_bucket))]
-        totals = {key: sum(row[key] for row in nodes) for key in ("upload", "download")}
-        # Classify the actual exit before truncating the leaderboard.
+        # Resolve historical device ownership before grouping by actual exit.
+        devices, nodes = {}, {}
         routes = {"proxy": 0, "direct": 0, "other": 0}
-        for row in nodes:
-            node = row["label"]
+        for owner, node, up, down in db.execute("""
+            SELECT minute_device(device, minute), node, sum(upload), sum(download)
+            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1, 2
+        """, (start_bucket, end_bucket)):
+            if owner not in devices:
+                devices[owner] = {"label": owner, "upload": 0, "download": 0,
+                                  "routes": dict.fromkeys(routes, 0)}
+            if node not in nodes:
+                nodes[node] = {"label": node, "upload": 0, "download": 0}
+            for entry in (devices[owner], nodes[node]):
+                entry["upload"] += up
+                entry["download"] += down
             if node == "DIRECT":
                 kind = "direct"
             elif not node or node in (UNKNOWN, "REJECT", "REJECT-DROP", "REJECT_DROP", "PASS"):
                 kind = "other"
             else:
                 kind = "proxy"
-            routes[kind] += row["upload"] + row["download"]
-        rankings = {"node": nodes[:6]}
-        rankings["device"] = [dict(row) for row in db.execute("""
-            SELECT minute_device(device, minute) AS label, sum(upload) AS upload, sum(download) AS download
-            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1
-            ORDER BY sum(upload+download) DESC, label LIMIT 6
-        """, (start_bucket, end_bucket))]
+            devices[owner]["routes"][kind] += up + down
+            routes[kind] += up + down
+
+        def rank_order(row):
+            return -(row["upload"] + row["download"]), row["label"]
+
+        totals = {key: sum(row[key] for row in devices.values()) for key in ("upload", "download")}
+        rankings = {"node": sorted(nodes.values(), key=rank_order)[:6],
+                    "device": sorted(devices.values(), key=rank_order)}
         for row in rankings["device"]:
             key = row["label"]
             if key in lookup.addresses and key not in lookup.names and key not in ALIASES:

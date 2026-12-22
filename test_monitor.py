@@ -41,7 +41,9 @@ class MonitorTest(unittest.TestCase):
                 data = app.dashboard({"source": ["mihomo"], "hours": [str(hours)]})
                 self.assertEqual(data["totals"]["download"], minutes * 16 * 2)
                 self.assertEqual(data["rankings"]["node"][0]["upload"], minutes * 16)
-                self.assertEqual(len(data["rankings"]["device"]), 6)
+                self.assertEqual(len(data["rankings"]["device"]), 16)
+                for row in data["rankings"]["device"]:
+                    self.assertEqual(row["routes"], {"direct": minutes * 3, "proxy": 0, "other": 0})
                 self.assertEqual(sum(row["download"] for row in data["timeline"]), minutes * 16 * 2)
 
     def test_routes_include_all_exits_in_window(self):
@@ -55,6 +57,21 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(len(data["rankings"]["node"]), 6)
         self.assertEqual(data["routes"], {"proxy": 240, "direct": 5, "other": 3})
         self.assertEqual(sum(data["routes"].values()), sum(data["totals"].values()))
+
+    def test_device_routes_match_overview(self):
+        minute = 1999999999 // 60 * 60
+        with self.db:
+            self.db.executemany("INSERT INTO traffic VALUES (?, ?, ?, ?, ?)", [
+                (minute, "A", "DIRECT", 2, 3), (minute, "A", "node1", 10, 5),
+                (minute, "A", "node2", 2, 1), (minute, "B", "node1", 1, 1),
+                (minute, "B", "未知", 1, 0), (minute - 7200, "B", "DIRECT", 10, 10)])
+        data = app.dashboard({"hours": ["1"], "source": ["mihomo"], "device": ["A"]})
+        a, b = data["rankings"]["device"]
+        self.assertEqual(a["routes"], {"proxy": 18, "direct": 5, "other": 0})
+        self.assertEqual(b["routes"], {"proxy": 2, "direct": 0, "other": 1})
+        for key, value in data["routes"].items():
+            self.assertEqual(a["routes"][key] + b["routes"][key], value)
+        self.assertEqual(data["rankings"]["node"][0]["upload"], 11)
 
     def test_idle_and_restart(self):
         self.record(1999990000, self.item)
@@ -116,6 +133,7 @@ class MonitorTest(unittest.TestCase):
         self.assertNotIn(source, result["aliases"])
         self.assertEqual(rows[source]["attribution"], "归属未确认")
         self.assertEqual([rows[key]["download"] for key in (source, first, second)], [210, 30, 40])
+        self.assertEqual([rows[key]["routes"]["direct"] for key in (source, first, second)], [210, 30, 40])
         self.assertEqual(result["totals"]["download"], 280)
 
     def test_router_placeholder_uses_original_name(self):

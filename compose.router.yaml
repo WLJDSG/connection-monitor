@@ -1,7 +1,7 @@
 name: flow-router
 services:
   flow:
-    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.2}"
+    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.3}"
     pull_policy: missing
     network_mode: host
     restart: unless-stopped
