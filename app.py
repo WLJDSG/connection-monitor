@@ -34,6 +34,7 @@ DEVICE_TYPES = json.loads(os.getenv("DEVICE_TYPES") or "{}")
 INTERNAL = "@mihomo"
 UNKNOWN = "未知"
 UNIDENTIFIED_APP = "@unidentified"
+GCP_EGRESS_FILE = Path(os.getenv("GCP_EGRESS_FILE", "/run/gcp-egress/status.json"))
 ALIASES.update({INTERNAL: "Mihomo 内核", UNKNOWN: "来源未记录"})
 DEVICE_TYPES[INTERNAL] = "路由器内部流量"
 STATUS = {"last_ok": None, "error": None}
@@ -54,6 +55,18 @@ def secret(name):
     if not value:
         raise ValueError(f"{name} is empty")
     return value
+
+
+def read_gcp_egress():
+    try:
+        if not GCP_EGRESS_FILE.is_file():
+            return None
+        data = json.loads(GCP_EGRESS_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("servers"), list) and data["servers"]:
+            return data
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def service_label(domain, ip, port, process, inbound):
@@ -558,6 +571,7 @@ def dashboard(query):
             "timeline": timeline, "step": step, "from": start, "to": end, "aliases": aliases,
             "app_tracking_since": since["value"] if since else None, "application_detail": app_detail,
             "device_types": DEVICE_TYPES, "status": STATUS.copy(), "main_router": router_summary,
+            "gcp_egress": read_gcp_egress(),
             "retention_days": RETENTION, "interval": INTERVAL}
 
 
@@ -647,6 +661,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if request.path == "/api/ai":
             view = dict(optimizer.public_view(), router=main_router.enabled()) if optimizer else {"mode": "off"}
+            view["gcp_egress"] = read_gcp_egress()
             self.send(200, json.dumps(view, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         elif request.path == "/api/dashboard":
             self.send(200, json.dumps(dashboard(parse_qs(request.query)), ensure_ascii=False).encode(),

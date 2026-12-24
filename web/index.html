@@ -82,6 +82,7 @@
       <span id="range-error" role="status"></span>
     </form>
     <div id="error" class="notice" role="status" hidden></div>
+    <section id="gcp-egress" class="gcp-egress" aria-label="GCP 节点月度出站额度" hidden></section>
     <section class="overview" aria-label="流量分布">
       <article class="panel trend">
         <header>
@@ -133,12 +134,13 @@
             <th scope="col"><span class="column-heading">应用 / 访问目标</span></th>
             <th scope="col"><span class="column-heading">设备</span></th>
             <th scope="col"><span class="column-heading">实际出口</span></th>
+            <th scope="col"><span class="column-heading">开始时间</span></th>
             <th scope="col"><button type="button" class="sort-head" data-sort="duration">持续时间<span aria-hidden="true">↕</span></button></th>
             <th scope="col" class="numeric"><button type="button" class="sort-head" data-sort="download">下载<span aria-hidden="true">↕</span></button></th>
             <th scope="col" class="numeric"><button type="button" class="sort-head" data-sort="upload">上传<span aria-hidden="true">↕</span></button></th>
             <th scope="col"><span class="column-heading">状态</span></th>
           </tr></thead>
-          <tbody id="rows"><tr><td colspan="7" class="empty">正在读取连接记录</td></tr></tbody>
+          <tbody id="rows"><tr><td colspan="8" class="empty">正在读取连接记录</td></tr></tbody>
         </table>
       </div>
       <footer class="pagination"><span id="pages">第 1 页</span><div><button id="prev" type="button">上一页</button><button id="next" type="button">下一页</button></div></footer>

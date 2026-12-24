@@ -25,7 +25,10 @@ CHECKS = {
     "Gemini": (("https://gemini.google.com/app", "200"),),
     "Claude": (("https://claude.ai/login", "200"), ("https://api.anthropic.com/v1/models", "405")),
 }
-SLACK = 20
+SLACK = 50
+SLACK_RATIO = 0.20
+SWITCH_COOLDOWN = 1800
+FAIL_STREAK = 2
 BATCH = 600
 FULL = 3600
 TOP = 20
@@ -108,10 +111,46 @@ def read_pool(proxies, now):
     return result
 
 
-def score(history, now):
-    if not history or not history[-1]["ms"] or not 0 <= now - history[-1]["at"] <= FRESH:
+def improvement_needed(current_ms):
+    return max(SLACK, round(current_ms * SLACK_RATIO))
+
+
+def sample_ms(row, api_fallback=False):
+    if not isinstance(row, dict):
+        return 0
+    if row.get("ms"):
+        return row["ms"]
+    if api_fallback:
+        checks = row.get("checks") or ()
+        if len(checks) > 1 and checks[1]:
+            return checks[1]
+    return 0
+
+
+def score(history, now, api_fallback=False):
+    if not history:
         return None
-    return round(median([h["ms"] for h in history if h["ms"] and 0 <= now - h["at"] <= FRESH]))
+    latest = sample_ms(history[-1], api_fallback)
+    if not latest or not 0 <= now - history[-1]["at"] <= FRESH:
+        return None
+    vals = [ms for h in history if (ms := sample_ms(h, api_fallback)) and 0 <= now - h["at"] <= FRESH]
+    return round(median(vals)) if vals else None
+
+
+def has_grace(history, pool_entry, now, api_fallback=False):
+    """Allow transient failed checks (fewer than FAIL_STREAK) on the active exit before failing over."""
+    if not history or not (pool_entry and pool_entry.get("ms")):
+        return False
+    streak = 0
+    for row in reversed(history):
+        if not 0 <= now - row["at"] <= FRESH:
+            return False
+        if sample_ms(row, api_fallback):
+            return 0 < streak < FAIL_STREAK
+        streak += 1
+        if streak >= FAIL_STREAK:
+            return False
+    return False
 
 
 def leaf_of(live, name):
@@ -123,10 +162,10 @@ def leaf_of(live, name):
     return name
 
 
-def choose(pool, samples, current, now, compare=True):
+def choose(pool, samples, current, now, compare=True, api_fallback=False):
     ranked = []
     for name, history in samples.items():
-        value = score(history, now)
+        value = score(history, now, api_fallback=api_fallback)
         if value and pool.get(name, {}).get("ms"):
             ranked.append((value, name))
     if not ranked:
@@ -135,10 +174,11 @@ def choose(pool, samples, current, now, compare=True):
     scores = {n: ms for ms, n in ranked}
     if current in scores:
         diff = scores[current] - best
-        if not compare and diff > SLACK:
+        need = improvement_needed(scores[current])
+        if not compare and diff > need:
             return current, "等待同轮复测后比较延迟", scores
-        if diff <= SLACK:
-            return current, "当前最快" if not diff else f"仅快 {diff} ms，保留当前出口", scores
+        if diff <= need:
+            return current, "当前最快" if not diff else f"仅快 {diff} ms（未超阈值 {need} ms），保留当前出口", scores
         return target, f"目标服务探测快 {diff} ms", scores
     return target, "首次选优" if current == PARENT else "旧出口未通过复检或已下线", scores
 
@@ -324,6 +364,7 @@ class Optimizer:
         self.generation = 0
         self.members = set()
         self.latest = {}
+        self.last_switch = {}
         try:
             saved = json.loads(self.path.read_text())
             self.events = saved["events"][:40]
@@ -336,6 +377,10 @@ class Optimizer:
                 self.batch = saved.get("batch", 0)
                 self.full = saved.get("full", 0)
                 self.completed = saved.get("completed", 0)
+                self.last_switch = {
+                    s: int(ts) for s, ts in saved.get("last_switch", {}).items()
+                    if s in CHECKS and isinstance(ts, (int, float))
+                }
         except (OSError, KeyError, TypeError, ValueError):
             pass
 
@@ -375,7 +420,8 @@ class Optimizer:
                 picks = order
             elif kind == "top":
                 ranked = [n for n in order if pool[n]["ms"]]
-                picks = sorted(ranked, key=lambda n: score(history.get(n), now) or float("inf"))[:TOP]
+                use_fb = service == "Claude" and not any(score(history.get(n), now) for n in ranked)
+                picks = sorted(ranked, key=lambda n: score(history.get(n), now, api_fallback=use_fb) or float("inf"))[:TOP]
             if current in pool and (kind != "active" or
                     now - history.get(current, [{}])[-1].get("at", 0) >= ACTIVE):
                 picks = [current] + [n for n in picks if n != current]
@@ -418,6 +464,7 @@ class Optimizer:
             self.basic, self.baseline = 0, {}
             self.generation += 1
             self.scan = None
+            self.last_switch.clear()
         self.latest = {n: hist[-1] for n, hist in stamps.items() if hist}
         self.members = set(pool)
         active = {s: None if observing else leaf_of(live, PREFIX+s) for s in CHECKS}
@@ -449,9 +496,11 @@ class Optimizer:
                 raise ValueError("already managed")
             self.generation += 1
             self.scan = None
+            self.last_switch.clear()
             self.view = dict(mode=self.mode, updated=0, services=[], nodes=[], events=[])
             self.full = self.batch = self.completed = 0
             self.members.clear()
+            self.last_switch.clear()
             try:
                 self.router.toggle(enabled)
             except Exception:
@@ -466,8 +515,10 @@ class Optimizer:
             self.router.change_anytls(mode)
             self.generation += 1
             self.scan = None
+            self.last_switch.clear()
             self.members.clear()
             self.full = self.completed = self.batch = 0
+            self.last_switch.clear()
             self.view = dict(mode=self.mode, updated=0, services=[], nodes=[], events=self.events)
             return self.public_view()
 
@@ -579,19 +630,36 @@ class Optimizer:
             valid = {n: history for n, history in samples.items() if n in pool}
             peers = {n: h for n,h in valid.items() if (s,n) in tested} if compare else valid
             target, why, scores = choose(pool, peers, old, now, compare=compare)
+            api_fallback = False
+            if s == "Claude" and not scores and not any(
+                    score(h, now) for n, h in valid.items() if pool.get(n, {}).get("ms")):
+                fb_target, fb_why, fb_scores = choose(pool, peers, old, now, compare=compare, api_fallback=True)
+                if fb_scores:
+                    api_fallback = True
+                    target, why, scores = fb_target, fb_why, fb_scores
             if old in scores and target != old:
+                old_last = sample_ms(samples[old][-1], api_fallback)
+                target_last = sample_ms(samples[target][-1], api_fallback)
+                need = improvement_needed(old_last) if old_last else SLACK
                 if ((s, target) not in tested or (s, old) not in tested or
-                        samples[target][-1]["ms"] + SLACK >= samples[old][-1]["ms"]):
-                    target, why = old, "本轮提升未超过 20 ms，保留当前出口"
+                        not old_last or not target_last or target_last + need >= old_last):
+                    target, why = old, f"本轮提升未超过 {need} ms，保留当前出口"
+                elif not observing and not control and 0 <= now - self.last_switch.get(s, 0) < SWITCH_COOLDOWN:
+                    remain = max(1, (SWITCH_COOLDOWN - (now - self.last_switch[s]) + 59) // 60)
+                    target, why = old, f"切换冷却中（剩余约 {remain} 分钟），保留当前出口"
             pin = preferences[s]
+            if (old != PARENT and old not in scores and old in valid
+                    and has_grace(valid[old], pool.get(old), now, api_fallback=api_fallback)):
+                target, why = old, "当前出口单次复检异常，等待下轮确认"
             if (not observing and not control and not progress and not waiting and not manual and pin == POOL and old not in scores
-                    and target != PARENT and (s, target) not in tested):
+                    and target != PARENT and target != old and (s, target) not in tested):
                 # A standby must pass again before taking live traffic.
                 for candidate in sorted(scores, key=scores.get)[:3]:
                     _, _, row = self.test((s, candidate))
                     samples[candidate] = (samples[candidate] + [row])[-5:]
-                    if row["ms"]:
-                        scores[candidate] = row["ms"]
+                    cand_ms = sample_ms(row, api_fallback)
+                    if cand_ms:
+                        scores[candidate] = cand_ms
                         target = candidate
                         break
                     scores.pop(candidate)
@@ -614,8 +682,18 @@ class Optimizer:
                     why = "已手动固定" if pin in scores else "手动固定，等待复检"
             elif control and old != target:
                 why = "恢复自动选优"
+            if (api_fallback and not manual and pin == POOL and target != PARENT
+                    and not progress and not waiting):
+                if why == "首次选优":
+                    why = "登录页未确认，按接口延迟选优"
+                elif why == "当前最快":
+                    why = "登录页未确认，按接口延迟保留当前出口"
+                elif "登录页未确认" not in why:
+                    why = "登录页未确认（按接口延迟）· " + why
             if old != target and self.mode == "auto":
                 self.api.select(s, old, target, manual, pin)
+                if not manual and pin == POOL and target != PARENT:
+                    self.last_switch[s] = now
                 self.events.insert(0, dict(at=now, service=s, before=old, after=target, reason=why))
                 self.events = self.events[:40]
                 old = target
@@ -630,8 +708,9 @@ class Optimizer:
             partial = sum(1 for row in recent if not row["ms"] and any(row["checks"]))
             if s == "Claude" and target == PARENT and not manual and not progress and partial:
                 why = "登录页未确认，跟随原生分组"
+            leaf_ms = score(valid.get(leaf), now) or (score(valid.get(leaf), now, api_fallback=True) if api_fallback else None)
             services.append(dict(name=s, selected=old, fallback=old == PARENT, pin=None if pin == POOL else pin,
-                                 leaf=leaf, target=target, reason=why, ms=score(valid.get(leaf), now),
+                                 leaf=leaf, target=target, reason=why, ms=leaf_ms,
                                  passed=sum(bool(row["ms"]) for row in recent), partial=partial,
                                  checked=len(recent), stale=len(details)-len(recent),
                                  api_only=sum(1 for row in recent if len(row["checks"])>1
@@ -640,7 +719,8 @@ class Optimizer:
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps(dict(samples=self.samples, basic=self.basic, baseline=self.baseline, events=self.events, at=now,
                                            full=self.full, completed=self.completed,
-                                           members=sorted(self.members), latest=self.latest, batch=self.batch)))
+                                           members=sorted(self.members), latest=self.latest, batch=self.batch,
+                                           last_switch=self.last_switch)))
             os.replace(tmp, self.path)
             self.last_saved = now
         self.view = dict(mode=self.mode, group=PARENT, source=self.source if observing else POOL,

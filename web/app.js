@@ -13,6 +13,15 @@ const state = {
 const appName = (label) => label === "@unidentified" ? "未识别应用" : label;
 const ranks = ["application", "device", "node"];
 const time = (seconds, formatter = fullTime) => formatter.format(new Date(seconds * 1000));
+const shortDateTime = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const clockTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+function startTime(seconds) {
+  const date = new Date(seconds * 1000);
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return (sameDay ? clockTime : shortDateTime).format(date);
+}
 const deviceName = (ip) => state.data?.aliases[ip] || ip;
 const deviceType = (ip) => state.data?.device_types[ip] || "";
 const sourceAddress = (ip) => ip === "@mihomo" || ip === "未知" ? "" : ip;
@@ -93,7 +102,7 @@ function renderRows(data) {
     link.title = [row.application, host, row.application_basis].filter(Boolean).join(" · ");
     link.addEventListener("click", () => detail(row));
     const subtitle = [row.application && host, row.protocol.toUpperCase(),
-      row.port ? "端口 " + row.port : "", time(row.started, shortTime)].filter(Boolean).join(" · ");
+      row.port ? "端口 " + row.port : ""].filter(Boolean).join(" · ");
     const note = element("small", subtitle);
     note.title = subtitle;
     target.append(link, note);
@@ -104,17 +113,19 @@ function renderRows(data) {
     if (deviceSubtitle.length) device.append(element("small", deviceSubtitle.join(" · ")));
     const exit = element("td", exitName(row.node));
     exit.title = row.node;
+    const startedCell = element("td", startTime(row.started), "started-time");
+    startedCell.title = time(row.started);
     const status = element("td");
     status.append(element("span", row.ended == null ? "进行中" : "已结束",
       row.ended == null ? "status" : "status quiet"));
-    tr.append(target, device, exit, element("td", duration(row.last_seen - row.started)),
+    tr.append(target, device, exit, startedCell, element("td", duration(row.last_seen - row.started)),
       element("td", bytes(row.download), "numeric"), element("td", bytes(row.upload), "numeric"), status);
     return tr;
   });
   if (!rows.length) {
     const row = element("tr");
     const cell = element("td", "这个范围内没有符合条件的连接", "empty");
-    cell.colSpan = 7;
+    cell.colSpan = 8;
     row.append(cell);
     rows.push(row);
   }
@@ -416,6 +427,80 @@ function renderRoutes(routes, total) {
   box.replaceChildren(...items);
 }
 
+function renderGcpEgress(gcp, hiddenByRouter) {
+  const box = $("gcp-egress");
+  const servers = gcp && Array.isArray(gcp.servers) ? gcp.servers : [];
+  if (hiddenByRouter || !servers.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const codeOf = (id) => id === "us" ? "US" : id === "tw" ? "TW" : "GCP";
+  const statusInfo = (srv) => {
+    if (srv.status === "tripped") return ["已熔断", "status danger"];
+    if (srv.status === "warn") return ["≥80% 预警", "status waiting"];
+    if (srv.status === "offline" || srv.online === false) return ["离线", "status quiet"];
+    return ["正常", "status"];
+  };
+  const cards = servers.map((srv) => {
+    const status = srv.status || (srv.online === false ? "offline" : "ok");
+    const card = element("article", null, "panel gcp-card");
+    card.dataset.status = status;
+
+    const head = element("div", null, "gcp-head");
+    const titleGroup = element("div", null, "gcp-title-group");
+    const badge = element("span", codeOf(srv.id), "gcp-badge");
+    badge.dataset.region = srv.id || "gcp";
+    badge.setAttribute("aria-hidden", "true");
+    const titleWrap = element("div", null, "gcp-title-wrap");
+    const label = (srv.name || srv.host) + (srv.region ? " · " + srv.region : "");
+    titleWrap.append(
+      element("h2", label),
+      element("p", [srv.role, srv.ip].filter(Boolean).join(" · ")),
+    );
+    titleGroup.append(badge, titleWrap);
+    const [badgeText, badgeClass] = statusInfo(srv);
+    head.append(titleGroup, element("span", badgeText, badgeClass));
+
+    const remSoft = Number(srv.remaining_soft_gib ?? 0);
+    const remFree = Number(srv.remaining_free_gib ?? 0);
+    const softMax = Number(srv.soft_gib ?? 180);
+    const freeMax = Number(srv.free_gib ?? 200);
+    const txGib = Number(srv.tx_gib ?? 0);
+
+    const remaining = element("div", null, "gcp-remaining");
+    const mainVal = element("strong");
+    mainVal.append(remSoft.toFixed(2), element("small", "GiB"));
+    const caption = element("div", null, "gcp-remaining-meta");
+    caption.append(
+      element("span", "熔断前剩余（" + softMax.toFixed(0) + " GiB 软限）"),
+      element("span", freeMax.toFixed(0) + " GiB 免费剩 " + remFree.toFixed(2) + " GiB"),
+    );
+    remaining.append(mainVal, caption);
+
+    const bar = document.createElement("progress");
+    bar.className = "gcp-progress";
+    bar.max = Math.max(1, softMax);
+    bar.value = Math.max(0, Math.min(softMax, txGib));
+    bar.setAttribute("aria-label", (srv.name || srv.host) + " 月度出站进度");
+
+    const meta = element("div", null, "gcp-meta");
+    const ts = srv.checked_at || srv.vnstat_updated;
+    meta.append(
+      element("span", "本月出站 " + bytes(Number(srv.tx_bytes || 0)) + " / " + softMax.toFixed(0) + " GiB"),
+      element("span", "入站 " + bytes(Number(srv.rx_bytes || 0))),
+      element("span", ts ? "更新于 " + time(ts, shortTime) : "等待采集"),
+    );
+    card.append(head, remaining, bar, meta);
+    if (srv.error) {
+      card.append(element("p", "采集提示：" + srv.error, "gcp-error"));
+    }
+    return card;
+  });
+  box.replaceChildren(...cards);
+  box.hidden = false;
+}
+
 function paint(data) {
   const router = state.router && data.main_router;
   $("router-tab").hidden = !data.main_router;
@@ -443,6 +528,7 @@ function paint(data) {
   metric("upload",totals.upload);
   $("active").textContent = fmtNumber.format(router?router.devices.length:data.active);
   $("granularity").textContent = "每 " + (data.step===60 ? "1 分钟" : data.step===300 ? "5 分钟" : "1 小时") + "汇总";
+  renderGcpEgress(data.gcp_egress, Boolean(router));
   renderRanks();
   chart();
   if(router) renderMainRouter(router);
