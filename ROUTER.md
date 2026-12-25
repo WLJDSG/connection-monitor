@@ -1,4 +1,4 @@
-# Flow 1.8.4 · Docker 部署与恢复
+# Flow 1.8.5 · Docker 部署与恢复
 
 一台 Mihomo 控制器只启用一个 Flow 接管实例。每位使用者单独部署，数据和密码保存在各自的 Docker 卷。面板只有管理员账号，请勿对不受信任的用户开放。镜像无需特权、Docker 套接字或 OpenClash 写权限。
 
@@ -10,10 +10,10 @@
 
 ## 1. 加载镜像
 
-从仓库根目录运行对应模板。默认使用公开镜像 `ghcr.io/wljdsg/connection-monitor:1.8.4`，支持 AMD64 和 ARM64。首次启动自动拉取，也可预先拉取。
+从仓库根目录运行对应模板。默认使用公开镜像 `ghcr.io/wljdsg/connection-monitor:1.8.5`，支持 AMD64 和 ARM64。首次启动自动拉取，也可预先拉取。
 
 ```sh
-docker pull ghcr.io/wljdsg/connection-monitor:1.8.4
+docker pull ghcr.io/wljdsg/connection-monitor:1.8.5
 ```
 
 如使用 AMD64 离线包，在解压目录运行以下命令。后续 Compose 命令在同一终端执行，或把 `FLOW_IMAGE` 写入该部署目录的 `.env`。
@@ -44,7 +44,7 @@ docker run -d --name flow --restart unless-stopped --network host --init \
   -v flow-data:/data \
   --mount type=bind,src=/etc/config/openclash,dst=/run/openclash.uci,readonly \
   --mount type=bind,src=/etc/openclash,dst=/openclash,readonly \
-  "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.4}"
+  "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.5}"
 docker exec flow cat /data/web-password
 ```
 
@@ -80,6 +80,21 @@ docker compose -f compose.nas-full.yaml exec -T flow cat /data/web-password
 只有控制器 API 时，Flow 无法从中还原完整 DNS、路由和节点原始配置。此时选仅检测模式。不要用空白配置代替运行文件。
 
 ## 3. 打开面板
+
+### 设备名自动识别（兼容任意路由器）
+
+Flow 默认不依赖小米或任何特定品牌路由器：无主路由凭据时只读取 Mihomo 连接数据，并自动隐藏「主路由」页签。也可通过环境变量 `DEVICE_ALIASES` 手动映射静态 IP 名称。
+
+若使用 OpenWrt / iStoreOS / 华硕 Merlin 或其他基于 `dnsmasq` 的主路由器，无需路由器密码，只需把租约文件只读挂载为 `/run/dhcp.leases`（或通过 `DHCP_LEASES_FILE` 指定路径），Flow 会每 20 秒读取一次并按 MAC 自动追踪设备名与 IP 归属（小米主路由凭据存在时优先使用小米采集器）：
+
+```yaml
+      - type: bind
+        source: /tmp/dhcp.leases
+        target: /run/dhcp.leases
+        read_only: true
+        bind:
+          create_host_path: false
+```
 
 账号默认 `monitor`，密码在上一步查看，只在本机终端读取。默认只监听宿主机回环地址，使用本机反向代理或从电脑建立 SSH 隧道，例如 `ssh -N -L 8127:127.0.0.1:8127 管理员@主机地址`。在电脑打开 [AI 节点](http://127.0.0.1:8127/#ai)。要修改监听地址，OpenWrt 使用 `FLOW_LISTEN`，NAS 使用 `BIND_IP`。避免暴露到公网，跨设备登录使用 HTTPS 或加密隧道。
 

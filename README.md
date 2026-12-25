@@ -6,7 +6,7 @@ Mihomo 概览按所选时间段显示代理和直连的流量及占比。用量�
 
 ## AI 节点和 OpenClash
 
-同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.2`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
+同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.5`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
 
 | 模板 | 默认行为 |
 | --- | --- |
@@ -27,7 +27,7 @@ Mihomo 概览按所选时间段显示代理和直连的流量及占比。用量�
 
 | 位置 | 内容 | 容器内位置 |
 | --- | --- | --- |
-| `app.py`、`services.py`、`main_router.py`、`device_identity.py`、`web/` | 采集程序、应用识别和网页源码 | `/app` |
+| `app.py`、`services.py`、`main_router.py`、`dhcp_leases.py`、`device_identity.py`、`web/` | 采集程序、应用识别和网页源码 | `/app` |
 | `Dockerfile`、`compose.yaml`、`compose.main-router.yaml`、`.env` | 镜像构建和部署设置。真实凭证独立存放 | — |
 | `data/history/traffic.sqlite3` | SQLite 历史数据库。整个 `data/history/` 可读写挂载，包含 SQLite 运行所需的临时文件 | `/data/traffic.sqlite3` |
 | `data/credentials/mihomo-token` | Mihomo 控制器密钥 | `/run/secrets/mihomo-token`，只读 |
@@ -99,6 +99,8 @@ docker compose up -d --no-build
 应用流量从该功能启用后按分钟累计，可在首页按设备和快捷或自定义时段筛选。点选应用查看时段内的下载、上传和出口分布，同时筛出该应用的连接。再点出口可缩小明细范围。连接表自身显示每条连接的累计量，所以跨时段的连接累计量可能包含所选时段以外的流量。升级前的既有连接仍可以检索，旧汇总缺少按应用拆分的数据。
 
 ## 小米主路由（可选）
+
+非小米路由器无需小米凭据即可运行。OpenWrt / iStoreOS 或其他基于 `dnsmasq` 的路由器可按 [部署说明](ROUTER.md#设备名自动识别兼容任意路由器) 只读挂载 `/tmp/dhcp.leases`，实现按 MAC 自动识别设备名。
 
 主路由独立采集 `misystem/status` 返回的设备上传和下载计数。在顶部切换「Mihomo」与「小米主路由」，分别查看趋势、排行和明细。两者可能覆盖同一批流量，不提供合并值。首次读取建立基线，采集间隔过长、设备计数重置或路由器重启后重新建立基线。
 

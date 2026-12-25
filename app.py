@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 import ai_routes
 import device_identity
+import dhcp_leases
 import main_router
 from services import identify
 
@@ -707,6 +708,8 @@ def main():
     if main_router.enabled():
         opener = build_opener(ProxyHandler({}), NoRedirect())
         threading.Thread(target=main_router.collect, args=(connect, opener, RETENTION), daemon=True).start()
+    elif dhcp_leases.enabled():
+        threading.Thread(target=dhcp_leases.collect, args=(connect, RETENTION), daemon=True).start()
     mode = os.getenv("FLOW_AI_MODE", "off")
     if mode in ("observe", "auto"):
         client = ai_routes.Controller(API, key, build_opener(ProxyHandler({}), NoRedirect()))

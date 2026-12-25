@@ -102,9 +102,9 @@ class IdentityLookup:
             first, last, device, current = entry
             # Use an observed interval for history, or the fresh router snapshot for a live connection.
             if first <= started <= last:
-                return device, "主路由历史归属"
+                return device, "路由器历史归属"
             if ended is None and current and 0 <= self.now - last <= MAX_GAP:
-                return device, "主路由当前归属"
+                return device, "路由器当前归属"
         return source, ""
 
     def minute_device(self, source, minute):

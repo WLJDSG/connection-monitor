@@ -1,7 +1,7 @@
 name: flow-router
 services:
   flow:
-    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.4}"
+    image: "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.5}"
     pull_policy: missing
     network_mode: host
     restart: unless-stopped
@@ -35,6 +35,13 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Optional: mount dnsmasq DHCP leases on OpenWrt/iStoreOS main routers for automatic MAC-based device names.
+      # - type: bind
+      #   source: /tmp/dhcp.leases
+      #   target: /run/dhcp.leases
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
     logging:
       driver: json-file
       options: {max-size: 4m, max-file: "2"}
