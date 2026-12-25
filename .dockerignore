@@ -2,6 +2,7 @@
 !app.py
 !services.py
 !main_router.py
+!dhcp_leases.py
 !miwifi_auth.py
 !web/
 !web/*.html
