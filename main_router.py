@@ -1,6 +1,7 @@
 """Read-only MiWiFi status collector. Its byte totals are independent of Mihomo."""
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -14,7 +15,19 @@ from miwifi_auth import LoginRejected, fetch, login
 TOKEN_FILE = Path("/run/secrets/miwifi/session")
 VERIFIER_FILE = TOKEN_FILE.with_name("verifier.json")
 INTERVAL = 20
+DEFAULT_MAX_MBPS = 2000
 STATUS = {"last_ok": None, "error": None}
+
+
+def max_bytes_per_sec():
+    raw = os.environ.get("MAIN_ROUTER_MAX_MBPS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_MBPS * 125_000
+    try:
+        mbps = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_MBPS * 125_000
+    return max(0, mbps) * 125_000
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS main_router_baseline (
     device TEXT PRIMARY KEY, label TEXT NOT NULL, ip TEXT NOT NULL,
@@ -68,13 +81,22 @@ def store(db, payload, now, retention, identities=None, claims=None):
             ).fetchone()
             if before:
                 old_up, old_down, seen, old_uptime = before
-                if (0 < now - seen <= INTERVAL * 5 and uptime >= old_uptime
-                        and up >= old_up and down >= old_down and (up > old_up or down > old_down)):
-                    db.execute("""
-                        INSERT INTO main_router_traffic VALUES (?, ?, ?, ?)
-                        ON CONFLICT(minute, device) DO UPDATE
-                        SET upload=upload+excluded.upload, download=download+excluded.download
-                    """, (minute, device, up - old_up, down - old_down))
+                dt = now - seen
+                if 0 < dt <= INTERVAL * 5 and uptime >= old_uptime and up >= old_up and down >= old_down:
+                    cap = max_bytes_per_sec() * dt
+                    d_up = up - old_up
+                    d_down = down - old_down
+                    if cap:
+                        if d_up > cap:
+                            d_up = 0
+                        if d_down > cap:
+                            d_down = 0
+                    if d_up > 0 or d_down > 0:
+                        db.execute("""
+                            INSERT INTO main_router_traffic VALUES (?, ?, ?, ?)
+                            ON CONFLICT(minute, device) DO UPDATE
+                            SET upload=upload+excluded.upload, download=download+excluded.download
+                        """, (minute, device, d_up, d_down))
             db.execute("""
                 INSERT OR REPLACE INTO main_router_baseline VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (device, label, ip, up, down, now, uptime))

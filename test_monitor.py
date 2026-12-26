@@ -143,6 +143,38 @@ class MonitorTest(unittest.TestCase):
             _, claims = main_router.read_identities(None, "")
         self.assertEqual([(ip, label) for ip, _, label in claims], [("192.0.2.2", "Laptop")])
 
+    def test_router_spike_filter(self):
+        mac = "00:00:00:00:00:09"
+        base_t = 1999999000
+        samples = [
+            (1000, 1000),
+            (1000 + 53_700_000_000, 1000 + 50_000_000),
+            (1000 + 53_700_000_000 + 2_000_000, 1000 + 50_000_000 + 1_000_000),
+        ]
+        for i, (up, dn) in enumerate(samples):
+            main_router.store(self.db, {"code": 0, "dev": [{"mac": mac, "upload": up, "download": dn}]},
+                              base_t + 20 * i, 14)
+        total_up, total_dn = self.db.execute(
+            "SELECT sum(upload), sum(download) FROM main_router_traffic WHERE device=?", (mac,)
+        ).fetchone()
+        self.assertEqual(total_up, 2_000_000)
+        self.assertEqual(total_dn, 51_000_000)
+
+    def test_router_spike_filter_env_override(self):
+        mac = "00:00:00:00:00:0a"
+        base_t = 1999999200
+        with patch.dict("os.environ", {"MAIN_ROUTER_MAX_MBPS": "0"}):
+            self.assertEqual(main_router.max_bytes_per_sec(), 0)
+            main_router.store(self.db, {"code": 0, "dev": [{"mac": mac, "upload": 0, "download": 0}]}, base_t, 14)
+            main_router.store(self.db, {"code": 0, "dev": [{"mac": mac, "upload": 53_700_000_000, "download": 0}]},
+                              base_t + 20, 14)
+        with patch.dict("os.environ", {"MAIN_ROUTER_MAX_MBPS": "invalid"}):
+            self.assertEqual(main_router.max_bytes_per_sec(), main_router.DEFAULT_MAX_MBPS * 125_000)
+        total_up = self.db.execute(
+            "SELECT sum(upload) FROM main_router_traffic WHERE device=?", (mac,)
+        ).fetchone()[0]
+        self.assertEqual(total_up, 53_700_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

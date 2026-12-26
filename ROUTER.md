@@ -1,4 +1,4 @@
-# Flow 1.8.5 · Docker 部署与恢复
+# Flow 1.8.6 · Docker 部署与恢复
 
 一台 Mihomo 控制器只启用一个 Flow 接管实例。每位使用者单独部署，数据和密码保存在各自的 Docker 卷。面板只有管理员账号，请勿对不受信任的用户开放。镜像无需特权、Docker 套接字或 OpenClash 写权限。
 
@@ -10,10 +10,10 @@
 
 ## 1. 加载镜像
 
-从仓库根目录运行对应模板。默认使用公开镜像 `ghcr.io/wljdsg/connection-monitor:1.8.5`，支持 AMD64 和 ARM64。首次启动自动拉取，也可预先拉取。
+从仓库根目录运行对应模板。默认使用公开镜像 `ghcr.io/wljdsg/connection-monitor:1.8.6`，支持 AMD64 和 ARM64。首次启动自动拉取，也可预先拉取。
 
 ```sh
-docker pull ghcr.io/wljdsg/connection-monitor:1.8.5
+docker pull ghcr.io/wljdsg/connection-monitor:1.8.6
 ```
 
 如使用 AMD64 离线包，在解压目录运行以下命令。后续 Compose 命令在同一终端执行，或把 `FLOW_IMAGE` 写入该部署目录的 `.env`。
@@ -44,7 +44,7 @@ docker run -d --name flow --restart unless-stopped --network host --init \
   -v flow-data:/data \
   --mount type=bind,src=/etc/config/openclash,dst=/run/openclash.uci,readonly \
   --mount type=bind,src=/etc/openclash,dst=/openclash,readonly \
-  "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.5}"
+  "${FLOW_IMAGE:-ghcr.io/wljdsg/connection-monitor:1.8.6}"
 docker exec flow cat /data/web-password
 ```
 

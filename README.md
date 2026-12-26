@@ -6,7 +6,7 @@ Mihomo 概览按所选时间段显示代理和直连的流量及占比。用量�
 
 ## AI 节点和 OpenClash
 
-同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.5`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
+同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.6`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
 
 | 模板 | 默认行为 |
 | --- | --- |
@@ -102,7 +102,7 @@ docker compose up -d --no-build
 
 非小米路由器无需小米凭据即可运行。OpenWrt / iStoreOS 或其他基于 `dnsmasq` 的路由器可按 [部署说明](ROUTER.md#设备名自动识别兼容任意路由器) 只读挂载 `/tmp/dhcp.leases`，实现按 MAC 自动识别设备名。
 
-主路由独立采集 `misystem/status` 返回的设备上传和下载计数。在顶部切换「Mihomo」与「小米主路由」，分别查看趋势、排行和明细。两者可能覆盖同一批流量，不提供合并值。首次读取建立基线，采集间隔过长、设备计数重置或路由器重启后重新建立基线。
+主路由独立采集 `misystem/status` 返回的设备上传和下载计数。在顶部切换「Mihomo」与「小米主路由」，分别查看趋势、排行和明细。两者可能覆盖同一批流量，不提供合并值。首次读取建立基线，采集间隔过长、设备计数重置或路由器重启后重新建立基线。单次增量默认按 `MAIN_ROUTER_MAX_MBPS=2000`（单方向 250 MB/s）过滤路由器计数器异常跳变，设为 `0` 可关闭。
 
 主路由会话默认保存在 `data/credentials/miwifi/session`。容器以只读方式挂载子目录。会话过期时用新值原子替换该文件，采集器下次读取时自动恢复。部署命令为 `sudo docker compose -f compose.yaml -f compose.main-router.yaml up -d --build`。
 
