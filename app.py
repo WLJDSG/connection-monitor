@@ -1,8 +1,10 @@
 import base64
+import gzip
 import hmac
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import ssl
 import threading
@@ -70,6 +72,124 @@ def read_gcp_egress():
     return None
 
 
+def save_egress(db, payload, now):
+    cutoff = now - RETENTION * 86400 - 3600
+    with db:
+        for srv in (payload or {}).get("servers", []):
+            stamp = srv.get("vnstat_updated")
+            if not (srv.get("online") and stamp and srv.get("id") and cutoff <= stamp <= now+60):
+                continue
+            if srv.get("month") != time.strftime("%Y-%m", time.gmtime(stamp)):
+                continue
+            db.execute("INSERT OR IGNORE INTO egress_samples VALUES(?,?,?,?)",
+                       (srv["id"], stamp, srv["tx_bytes"], srv["rx_bytes"]))
+        db.execute("DELETE FROM egress_samples WHERE stamp < ?", (cutoff,))
+
+
+def track_egress():
+    # Independent of dashboard visits and the Mihomo collector.
+    while True:
+        try:
+            with closing(connect()) as db:
+                save_egress(db, read_gcp_egress(), int(time.time()))
+        except (OSError, sqlite3.Error, TypeError, KeyError, ValueError):
+            logging.exception("Cannot record server counters")
+        time.sleep(30)
+
+
+def egress_range(db, start, end, rolling):
+    payload = read_gcp_egress()
+    for server in (payload or {}).get("servers", []):
+        # Sliding presets use completed five-minute buckets. Custom bounds
+        # never include traffic outside the requested interval.
+        lower = start // 300 * 300 if rolling else start
+        rows = db.execute("""
+            SELECT stamp,tx,rx FROM egress_samples
+            WHERE server=? AND stamp BETWEEN ? AND ? ORDER BY stamp
+        """, (server.get("id"), lower, end))
+        prev = next(rows, None)
+        tx = rx = duration = 0
+        first = last = 0
+        resolution = 0
+        for row in rows:
+            a, x, y = prev
+            b, u, v = prev = row
+            # Monthly counters restart at midnight UTC. Do not subtract
+            # across resets or assign a fraction of an unobserved interval.
+            if (time.gmtime(a)[:2] != time.gmtime(b)[:2] or u < x or v < y):
+                continue
+            first = first or a
+            last = b
+            tx += u-x
+            rx += v-y
+            duration += b-a
+            resolution = max(resolution, b-a)
+        server["period"] = dict(tx=tx, rx=rx, first=first, last=last, seconds=duration,
+                                partial=duration < (end//300*300-lower) or not duration,
+                                resolution=resolution)
+    return payload
+
+
+# Only cache completed hours. New traffic and recent ownership observations
+# remain live. Cache values contain aggregates, never connection details.
+_hour_cache = {}
+_hour_lock = threading.Lock()
+
+
+def traffic_summary(db, start, end, step, now, device):
+    by_route, by_app, timeline = (defaultdict(lambda: [0, 0]) for _ in range(3))
+    def read(a, b):
+        routes = db.execute("""
+            SELECT minute_device(device, minute),node,sum(upload),sum(download)
+            FROM traffic WHERE minute>=? AND minute<? GROUP BY 1,2
+        """, (a,b)).fetchall()
+        apps = [] if device else db.execute("""
+            SELECT application,sum(upload),sum(download) FROM app_traffic
+            WHERE minute>=? AND minute<? GROUP BY application
+        """, (a,b)).fetchall()
+        series = db.execute("""
+            SELECT minute / ? * ?,sum(upload),sum(download) FROM traffic
+            WHERE minute>=? AND minute<? GROUP BY 1
+        """, (min(step,300),min(step,300),a,b)).fetchall()
+        return routes, apps, series
+
+    a = start
+    while a < end:
+        b = min(end, (a//3600+1)*3600)
+        cacheable = b-a == 3600 and b < now-120 and not device
+        key = (DB, a, min(step,300))
+        with _hour_lock:
+            chunk = _hour_cache.get(key) if cacheable else None
+        if chunk is None:
+            chunk = read(a, b)
+            if cacheable:
+                with _hour_lock:
+                    if len(_hour_cache) >= 480:
+                        _hour_cache.pop(next(iter(_hour_cache)))
+                    _hour_cache[key] = chunk
+        for owner, node, up, down in chunk[0]:
+            pair = by_route[owner, node]
+            pair[0] += up
+            pair[1] += down
+        for dest, rows in ((by_app, chunk[1]), (timeline, chunk[2])):
+            for label, up, down in rows:
+                if dest is timeline:
+                    label = label // step * step
+                pair = dest[label]
+                pair[0] += up
+                pair[1] += down
+        a = b
+    if device:
+        for label, up, down in db.execute("""
+            SELECT application,sum(upload),sum(download) FROM app_traffic
+            WHERE minute>=? AND minute<? AND minute_device(device,minute)=?
+            GROUP BY application
+        """, (start,end,device)):
+            by_app[label] = [up,down]
+    series = [dict(bucket=k,upload=u,download=d) for k,(u,d) in sorted(timeline.items())]
+    return by_route, by_app, series
+
+
 def service_label(domain, ip, port, process, inbound):
     return identify(domain, ip, port, process, inbound)[0]
 
@@ -100,6 +220,8 @@ def initialize():
             );
             CREATE INDEX IF NOT EXISTS connections_seen ON connections(last_seen);
             CREATE INDEX IF NOT EXISTS connections_active ON connections(ended);
+            CREATE INDEX IF NOT EXISTS long_closed_seen ON connections(last_seen)
+                WHERE ended IS NOT NULL AND last_seen-started>=300;
             CREATE TABLE IF NOT EXISTS closed_hours (
                 hour INTEGER NOT NULL, device TEXT NOT NULL, node TEXT NOT NULL, n INTEGER NOT NULL,
                 PRIMARY KEY (hour, device, node)
@@ -115,10 +237,22 @@ def initialize():
                 upload INTEGER NOT NULL, download INTEGER NOT NULL,
                 PRIMARY KEY (minute, application, device, node)
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS egress_samples (
+                server TEXT NOT NULL, stamp INTEGER NOT NULL, tx INTEGER NOT NULL,
+                rx INTEGER NOT NULL, PRIMARY KEY(server,stamp)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS collection_metadata (
                 key TEXT PRIMARY KEY, value INTEGER NOT NULL
             ) WITHOUT ROWID;
         """)
+        seed = GCP_EGRESS_FILE.with_name("history-seed.json")
+        if seed.is_file() and not db.execute("SELECT 1 FROM egress_samples LIMIT 1").fetchone():
+            try:
+                with db:
+                    db.executemany("INSERT OR IGNORE INTO egress_samples VALUES(?,?,?,?)",
+                                   json.loads(seed.read_text()))
+            except (ValueError, OSError, TypeError, sqlite3.Error):
+                logging.exception("Cannot import server history")
         db.executescript(main_router.SCHEMA)
         db.executescript(device_identity.SCHEMA)
         # Triggers keep the summary consistent with pruning and rare reopens,
@@ -369,6 +503,19 @@ def integer(value, default, low, high):
         return default
 
 
+def warm_history():
+    try:
+        now = int(time.time())
+        with closing(connect()) as db:
+            db.execute("BEGIN")
+            lookup = device_identity.IdentityLookup(db, now)
+            db.create_function("minute_device", 2, lookup.minute_device, deterministic=True)
+            end = (now-121)//3600*3600
+            traffic_summary(db, end-min(RETENTION,7)*86400, end, 3600, now, "")
+    except sqlite3.Error:
+        logging.exception("History warmup failed")
+
+
 def dashboard(query):
     def get(name, default=""):
         return query.get(name, [default])[0]
@@ -442,7 +589,13 @@ def dashboard(query):
         history = "ended IS NOT NULL AND last_seen >= ? AND started <= ?"
         live = "ended IS NULL AND coalesce(?,last_seen) >= ? AND started <= ?"
         windows = [(history, [start, end]), (live, [observed, start, end])]
-        selected = windows[1:] if get("status") == "active" else windows[:1] if get("status") == "ended" else windows
+        if end < now:
+            # Any connection still visible five minutes beyond the end
+            # must be long-lived. Seek those via the sparse partial index.
+            windows = [(history + " AND last_seen<?", [start, end, end+300]),
+                       ("ended IS NOT NULL AND last_seen-started>=300 AND last_seen>=? AND started<=?",
+                        [end+300, end]), windows[-1]]
+        selected = windows[-1:] if get("status") == "active" else windows[:-1] if get("status") == "ended" else windows
         # Complete hours are pre-counted. Only the leading partial hour and
         # currently open connections need inspection for rolling time ranges.
         options = {"device": set(), "node": set()}
@@ -457,6 +610,19 @@ def dashboard(query):
                     SELECT device,node,count(*) FROM connections
                     WHERE ended IS NOT NULL AND last_seen>=? AND last_seen<? GROUP BY device,node
                 """, (boundary, start, boundary))
+            elif end < now and window == windows[0][0] and end-start >= 7200:
+                left = (start+3599)//3600*3600
+                right = end//3600*3600
+                groups = db.execute("""
+                    SELECT device,node,n FROM closed_hours WHERE hour>=? AND hour<? AND n>0
+                    UNION ALL
+                    SELECT device,node,count(*) FROM connections
+                    WHERE ended IS NOT NULL AND last_seen>=? AND last_seen<? GROUP BY device,node
+                    UNION ALL
+                    SELECT device,node,count(*) FROM connections
+                    WHERE ended IS NOT NULL AND last_seen>=? AND last_seen<? AND started<=?
+                    GROUP BY device,node
+                """, (left,right,start,left,right,end+300,end))
             else:
                 groups = db.execute(f"SELECT device,node,count(*) FROM connections WHERE {window} GROUP BY device,node", values)
             for address, route, count in groups:
@@ -490,10 +656,8 @@ def dashboard(query):
         # Resolve historical device ownership before grouping by actual exit.
         devices, nodes = {}, {}
         routes = {"proxy": 0, "direct": 0, "other": 0}
-        for owner, node, up, down in db.execute("""
-            SELECT minute_device(device, minute), node, sum(upload), sum(download)
-            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY 1, 2
-        """, (start_bucket, end_bucket)):
+        grouped, apps, timeline = traffic_summary(db, start_bucket, end_bucket, step, now, device)
+        for (owner, node), (up, down) in grouped.items():
             if owner not in devices:
                 devices[owner] = {"label": owner, "upload": 0, "download": 0,
                                   "routes": dict.fromkeys(routes, 0)}
@@ -528,14 +692,9 @@ def dashboard(query):
         if device:
             app_where += " AND minute_device(device, minute) = ?"
             app_params.append(device)
-        rankings["application"] = [dict(row) for row in db.execute(f"""
-            SELECT application AS label, sum(upload) AS upload, sum(download) AS download
-            FROM app_traffic WHERE {app_where} GROUP BY application
-            ORDER BY sum(upload+download) DESC, application LIMIT 8
-        """, app_params)]
-        options["application"] = [row[0] for row in db.execute(f"""
-            SELECT DISTINCT application FROM app_traffic WHERE {app_where} ORDER BY 1
-        """, app_params)]
+        rankings["application"] = sorted(
+            (dict(label=k, upload=u, download=d) for k,(u,d) in apps.items()), key=rank_order)[:8]
+        options["application"] = sorted(apps)
         since = db.execute("SELECT value FROM collection_metadata WHERE key = 'app_tracking_since'").fetchone()
         app_detail = None
         if application:
@@ -549,10 +708,7 @@ def dashboard(query):
                 "upload": sum(row["upload"] for row in nodes),
                 "download": sum(row["download"] for row in nodes),
             }
-        timeline = [dict(row) for row in db.execute("""
-            SELECT minute / ? * ? AS bucket, sum(upload) AS upload, sum(download) AS download
-            FROM traffic WHERE minute >= ? AND minute < ? GROUP BY bucket ORDER BY bucket
-        """, (step, step, start_bucket, end_bucket))]
+        gcp = egress_range(db, start, end, not get("from") and not get("to"))
         if get("source") == "mihomo":
             router_summary = {"status": main_router.STATUS.copy()} if main_router.enabled() else None
         else:
@@ -572,20 +728,58 @@ def dashboard(query):
             "timeline": timeline, "step": step, "from": start, "to": end, "aliases": aliases,
             "app_tracking_since": since["value"] if since else None, "application_detail": app_detail,
             "device_types": DEVICE_TYPES, "status": STATUS.copy(), "main_router": router_summary,
-            "gcp_egress": read_gcp_egress(),
+            "gcp_egress": gcp,
             "retention_days": RETENTION, "interval": INTERVAL}
 
 
+def dashboard_response(query):
+    result = dashboard(query)
+    if query.get("presets") == ["1"] and query.get("source") == ["mihomo"]:
+        result["presets"] = {
+            h: dashboard({"source": ["mihomo"], "hours": [h]})
+            for h in ("1", "24", "168") if [h] != query.get("hours")
+        }
+    return result
+
+
+def initial_page(nonce):
+    # The authenticated document carries its first snapshot, so no separate
+    # browser-to-gateway round trips are needed before the first paint.
+    web = BASE / "web"
+    html = (web / "index.html").read_text()
+    css = (web / "style.css").read_text()
+    js = (web / "app.js").read_text()
+    try:
+        data = dashboard_response({"source": ["mihomo"], "hours": ["24"], "presets": ["1"]})
+    except sqlite3.Error:
+        logging.exception("Initial dashboard unavailable")
+        data = None
+    # Never interpolate observed hostnames or labels into executable code.
+    snapshot = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
+    html = html.replace('<link rel="stylesheet" href="/style.css">', f'<style nonce="{nonce}">{css}</style>')
+    html = html.replace('<script src="/app.js" defer></script>', "")
+    bundle = (f'<script type="application/json" id="initial-data" nonce="{nonce}">{snapshot}</script>'
+              f'<script nonce="{nonce}">{js}</script>')
+    return html.replace("</body>", bundle + "</body>").encode()
+
+
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status, body, content_type, authenticate=False):
+    def send(self, status, body, content_type, authenticate=False, nonce=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if len(body) > 2048 and urlsplit(self.path).path in ("/", "/api/dashboard"):
+            self.send_header("Vary", "Accept-Encoding")
+            if "gzip" in (token.strip() for token in self.headers.get("Accept-Encoding", "").split(",")):
+                body = gzip.compress(body, compresslevel=2)
+                self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        inline = f" 'nonce-{nonce}'" if nonce else ""
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                         f"default-src 'self'; script-src 'self'{inline}; style-src 'self'{inline}; "
+                         "frame-ancestors 'none'; base-uri 'none'")
         if authenticate:
             self.send_header("WWW-Authenticate", 'Basic realm="Connection Monitor", charset="UTF-8"')
         self.end_headers()
@@ -664,9 +858,24 @@ class Handler(BaseHTTPRequestHandler):
             view = dict(optimizer.public_view(), router=main_router.enabled()) if optimizer else {"mode": "off"}
             view["gcp_egress"] = read_gcp_egress()
             self.send(200, json.dumps(view, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif request.path == "/api/nas-link":
+            directory = Path("/run/nas-link")
+            if not directory.is_dir():
+                self.send(204, b"", "application/json")
+                return
+            try:
+                payload = (directory / "status.json").read_bytes()
+            except OSError:
+                self.send(503, b"{}", "application/json")
+                return
+            self.send(200, payload, "application/json; charset=utf-8")
         elif request.path == "/api/dashboard":
-            self.send(200, json.dumps(dashboard(parse_qs(request.query)), ensure_ascii=False).encode(),
+            result = dashboard_response(parse_qs(request.query))
+            self.send(200, json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode(),
                       "application/json; charset=utf-8")
+        elif request.path == "/":
+            nonce = secrets.token_urlsafe(24)
+            self.send(200, initial_page(nonce), ASSETS["/"][1], nonce=nonce)
         elif request.path in ASSETS:
             asset, content_type = ASSETS[request.path]
             self.send(200, (BASE / "web" / asset).read_bytes(), content_type)
@@ -690,7 +899,6 @@ def main():
         raise ValueError("MIHOMO_URL must be a bare HTTP(S) endpoint")
     account = os.getenv("WEB_USER", "monitor")
     if (LOCAL or REMOTE or os.getenv("FLOW_OPENCLASH") == "api") and not os.getenv("WEB_PASSWORD_FILE"):
-        import secrets
         file = DB.parent / "web-password"
         if not file.exists():
             with os.fdopen(os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
@@ -705,6 +913,9 @@ def main():
         tls.load_cert_chain(os.environ["TLS_CERT_FILE"], os.environ["TLS_KEY_FILE"])
         server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=collect, args=(key,), daemon=True).start()
+    threading.Thread(target=warm_history, daemon=True).start()
+    if GCP_EGRESS_FILE.parent.is_dir():
+        threading.Thread(target=track_egress, daemon=True).start()
     if main_router.enabled():
         opener = build_opener(ProxyHandler({}), NoRedirect())
         threading.Thread(target=main_router.collect, args=(connect, opener, RETENTION), daemon=True).start()

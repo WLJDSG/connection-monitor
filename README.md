@@ -4,9 +4,16 @@
 
 Mihomo 概览按所选时间段显示代理和直连的流量及占比。用量为上传与下载之和，按连接的实际出口统计，包含排行之外的节点。DIRECT 计入直连，未知、拦截等出口有用量时单列为「其他」。在「流量排行」切换到「设备」可查看各设备的总量及出口用量。分段条的长度按总量最高的设备缩放，展开可查看全部设备。已有分钟记录可直接统计，无需迁移。主路由独立计量。
 
+### 1.8.7 更新
+
+登录后的首页随 HTML 返回统计快照。默认视图预取 1 小时、24 小时和 7 天数据，历史整点汇总在内存中复用。自定义时段只统计完整覆盖的服务器采样区间。
+
+- 可选的服务器流量统计从 `GCP_EGRESS_FILE`（默认 `/run/gcp-egress/status.json`）读取月度字节计数。每台服务器需要稳定的 `id`、`online`、UTC 月份 `month`、秒级时间戳 `vnstat_updated`、`tx_bytes` 和 `rx_bytes`。卡片分别显示所选时段的出入站流量和月度额度。
+- 可选的 NAS 监控使用同一镜像单独运行 `python -I -S /app/nas_link.py`，仅采集器使用 Linux 主机网络。通过 `LINK_MAIN`、`LINK_VM` 指定主路由和旁路由地址，`LINK_NIC` 默认为 `eth0`。给采集器挂载 UID 65532 可写的独立目录到 `/records`，再给面板只读挂载该目录到 `/run/nas-link`。每 15 秒采样并探测 TCP 80 端口，历史保留 14 天。
+
 ## AI 节点和 OpenClash
 
-同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.6`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
+同一镜像支持 NAS Docker 和 OpenWrt / iStoreOS Docker。新部署先读 [部署、策略与恢复](ROUTER.md)。通用部署无需额外覆写脚本。公开镜像为 `ghcr.io/wljdsg/connection-monitor:1.8.7`。使用接管前请先备份 OpenClash 配置，不要同时运行多个覆写任务。
 
 | 模板 | 默认行为 |
 | --- | --- |

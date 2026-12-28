@@ -8,6 +8,27 @@ import app
 
 
 class GcpEgressTests(unittest.TestCase):
+    def test_periods_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "status.json"
+            path.write_text(json.dumps({"servers":[{"id":"us"}]}))
+            with mock.patch.object(app,"DB",Path(tmp)/"test.db"), mock.patch.object(app,"GCP_EGRESS_FILE",path):
+                app.initialize()
+                db = app.connect()
+                self.addCleanup(db.close)
+                start = 1798460100
+                for i,x in enumerate([10,20,50,1,6]):
+                    srv = dict(id="us", online=True, month="2026-12", vnstat_updated=start+300*i,
+                               tx_bytes=x, rx_bytes=x*2)
+                    app.save_egress(db, {"servers":[srv]}, start+300*i)
+                def period(a,b):
+                    return app.egress_range(db,start+a,start+b,False)["servers"][0]["period"]
+                self.assertEqual(period(0,600)["tx"],40)
+                self.assertEqual(period(300,600)["rx"],60)
+                self.assertEqual(period(1,299)["seconds"],0)
+                self.assertEqual(period(0,1200)["tx"],45)
+                self.assertTrue(period(0,1200)["partial"])
+
     def test_missing_file_returns_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(app, "GCP_EGRESS_FILE", Path(tmp) / "missing.json"):

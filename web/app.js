@@ -470,12 +470,17 @@ function renderGcpEgress(gcp, hiddenByRouter) {
 
     const remaining = element("div", null, "gcp-remaining");
     const mainVal = element("strong");
-    mainVal.append(remSoft.toFixed(2), element("small", "GiB"));
+    const period = srv.period;
+    const range = state.range ? "自定义" : state.hours === 168 ? "7 天" : state.hours + " 小时";
     const caption = element("div", null, "gcp-remaining-meta");
-    caption.append(
-      element("span", "熔断前剩余（" + softMax.toFixed(0) + " GiB 软限）"),
-      element("span", freeMax.toFixed(0) + " GiB 免费剩 " + remFree.toFixed(2) + " GiB"),
-    );
+    if (period?.seconds) {
+      const [amount, unit] = bytes(period.tx).split(" ");
+      mainVal.append(amount, element("small", unit));
+      caption.append(element("span", range + " 出站"), element("span", "入站 " + bytes(period.rx)));
+    } else {
+      mainVal.append("—");
+      caption.append(element("span", range + " · 暂无完整采样"));
+    }
     remaining.append(mainVal, caption);
 
     const bar = document.createElement("progress");
@@ -488,10 +493,18 @@ function renderGcpEgress(gcp, hiddenByRouter) {
     const ts = srv.checked_at || srv.vnstat_updated;
     meta.append(
       element("span", "本月出站 " + bytes(Number(srv.tx_bytes || 0)) + " / " + softMax.toFixed(0) + " GiB"),
-      element("span", "入站 " + bytes(Number(srv.rx_bytes || 0))),
+      element("span", "软限剩余 " + remSoft.toFixed(2) + " GiB"),
+      element("span", "免费剩余 " + remFree.toFixed(2) + " / " + freeMax + " GiB"),
       element("span", ts ? "更新于 " + time(ts, shortTime) : "等待采集"),
     );
-    card.append(head, remaining, bar, meta);
+    card.append(head, remaining);
+    if (period?.seconds) {
+      const coverage = time(period.first, shortDateTime) + " – " + time(period.last, shortDateTime);
+      const note = period.partial ? "部分覆盖 · " : "";
+      const gap = period.seconds < period.last-period.first ? " · 有缺口" : "";
+      card.append(element("p", note + coverage + gap, "gcp-coverage"));
+    }
+    card.append(bar, meta);
     if (srv.error) {
       card.append(element("p", "采集提示：" + srv.error, "gcp-error"));
     }
@@ -535,33 +548,22 @@ function paint(data) {
 }
 
 
-async function refresh(reveal = false) {
-  const request = ++state.request;
-  state.busy = true;
-  state.controller?.abort();
-  state.controller = new AbortController();
-  const params = new URLSearchParams({
-    hours: state.hours, page: state.page, device: $("device").value, node: $("node").value,
-    q: $("query").value.trim(), status: $("state").value, application: state.application,
-    sort: state.sort, direction: state.direction,
-  });
-  if (state.range) {
-    params.set("from", state.range.from);
-    params.set("to", state.range.to);
-  }
-  try {
-    if (state.ai) {
-      const res = await fetch("/api/ai", {signal:state.controller.signal});
-      if(!res.ok) throw new Error("HTTP " + res.status);
-      const data = await res.json();
-      if(request === state.request) renderAI(data);
-      return;
+// Keep the three default views in memory only. Filtered requests never reuse them.
+const presets = new Map();
+let presetsUpdated = 0;
+function rememberDashboard(data) {
+  const now = Date.now();
+  if (data.presets) {
+    for (const [h, snapshot] of Object.entries(data.presets)) {
+      presets.set(Number(h), {data:snapshot, at:now});
     }
-    params.set("source",state.router ? "router" : "mihomo");
-    const response = await fetch("/api/dashboard?" + params,{signal:state.controller.signal});
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    const data = await response.json();
-    if (request !== state.request) return;
+    delete data.presets;
+    presetsUpdated = now;
+  }
+  presets.set(state.hours, {data, at:now});
+}
+
+function showDashboard(data, reveal) {
     state.data = data;
     if (!data.main_router) state.router = false;
     paint(data);
@@ -586,6 +588,50 @@ async function refresh(reveal = false) {
       $("app-title").focus({ preventScroll: true });
       $("app-detail").scrollIntoView({ block: "start", behavior: "smooth" });
     }
+}
+
+async function refresh(reveal = false) {
+  const request = ++state.request;
+  state.busy = true;
+  state.controller?.abort();
+  state.controller = new AbortController();
+  const params = new URLSearchParams({
+    hours: state.hours, page: state.page, device: $("device").value, node: $("node").value,
+    q: $("query").value.trim(), status: $("state").value, application: state.application,
+    sort: state.sort, direction: state.direction,
+  });
+  if (state.range) {
+    params.set("from", state.range.from);
+    params.set("to", state.range.to);
+  }
+  try {
+    if (state.ai) {
+      const res = await fetch("/api/ai", {signal:state.controller.signal});
+      if(!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if(request === state.request) renderAI(data);
+      return;
+    }
+    params.set("source",state.router ? "router" : "mihomo");
+    const simple = !state.router && !state.range && state.page === 1 &&
+      state.sort === "recent" && state.direction === "desc" &&
+      !["device","node","q","status","application"].some(key => params.get(key));
+    if (simple) {
+      const cached = presets.get(state.hours);
+      if (cached && Date.now()-cached.at < 30000 && cached.data !== state.data) {
+        showDashboard(cached.data, false);
+        $("scope").textContent = "正在更新所选时段…";
+      }
+      if (Date.now()-presetsUpdated > 15000) params.set("presets","1");
+    }
+    const response = await fetch("/api/dashboard?" + params,{
+      signal:AbortSignal.any([state.controller.signal,AbortSignal.timeout(12000)])
+    });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    if (request !== state.request) return;
+    if (simple) rememberDashboard(data);
+    showDashboard(data, reveal);
   } catch (error) {
     if (request === state.request) {
       if (state.ai) {
@@ -596,6 +642,7 @@ async function refresh(reveal = false) {
         return;
       }
       state.router = !$("main-router").hidden;
+      $("scope").textContent = "更新失败，保留上次统计";
       notice("网页暂时无法读取统计数据（" + error.message + "）");
     }
   } finally {
@@ -606,6 +653,7 @@ async function refresh(reveal = false) {
 function reset(reveal = false) { state.page = 1; refresh(reveal === true); }
 
 function markTime() {
+  $("scope").textContent = "正在切换统计时段…";
   document.querySelectorAll("[data-hours]").forEach((button) => {
     button.setAttribute("aria-pressed", String(!state.range && Number(button.dataset.hours) === state.hours));
   });
@@ -728,7 +776,23 @@ fetch("/api/ai").then(r=>r.json()).then(data=>{
   $("ai-tab").hidden = data.mode === "off";
   if (location.hash === "#ai" && !$("ai-tab").hidden) $("ai-tab").click();
 }).catch(()=>{});
-refresh();
+function firstPaint() {
+  const initial = $("initial-data");
+  try {
+    const data = initial && JSON.parse(initial.textContent);
+    if (data) {
+      rememberDashboard(data);
+      showDashboard(data, false);
+      return;
+    }
+  } catch (error) {
+    console.warn("首屏数据读取失败，重新请求统计", error);
+  } finally {
+    initial?.remove();
+  }
+  refresh();
+}
+firstPaint();
 setInterval(()=>{ if(!state.router || Date.now()-state.routerRefreshed>=19000) poll(); },5000);
 
 function aiElement(tag, value, cls) {
@@ -1069,3 +1133,41 @@ $("anytls-toggle").addEventListener("change",async event=>{
     refresh();
   }
 });
+
+async function refreshNasLink() {
+  const panel = $("nas-link");
+  if (!panel) return;
+  const latency = ms => ms == null ? "未响应" : ms + " ms";
+  const links = s => "主路由 " + latency(s.main) + " · 旁路由 " + latency(s.vm);
+  const stats = ({delta:d}) => [
+    ["收包",d.rx_packets],["发包",d.tx_packets],["网桥收包",d.bridge_rx],
+    ["接收错误",d.rx_errors],["CRC",d.rx_crc_errors],["漏包",d.rx_missed_errors],
+    ["丢包",d.rx_dropped],["帧错误",d.rx_frame_errors],["发送错误",d.tx_errors],["冲突",d.collisions]
+  ].map(([k,v]) => k + " " + (v ?? "—")).join(" · ");
+  try {
+    const r = await fetch("/api/nas-link", {signal:AbortSignal.timeout(5000)});
+    if (r.status === 204) return;
+    if (!r.ok) throw Error();
+    const {latest:s,events} = await r.json();
+    const stale = Date.now()/1000 - s.ts > 45;
+    panel.hidden = false;
+    panel.classList.toggle("warning", stale || s.alerts.length > 0);
+    $("link-state").textContent = [
+      stale ? "采样已中断" : s.alerts.join("，") || "正常",
+      s.nic, s.speed > 0 ? s.speed + " Mbps" : "速率未知", links(s),
+      shortTime.format(s.ts*1000)
+    ].join(" · ");
+    $("link-stats").textContent = "上个采样间隔 · " + stats(s);
+    $("link-events").replaceChildren(...events.map(e => {
+      const li = document.createElement("li");
+      li.textContent = [fullTime.format(e.ts*1000),e.event,...e.alerts,links(e),stats(e)].join(" · ");
+      return li;
+    }));
+  } catch {
+    panel.hidden = false;
+    panel.classList.add("warning");
+    $("link-state").textContent = "无法获取采样，以下为上次读取的记录";
+  }
+  setTimeout(refreshNasLink,15000);
+}
+refreshNasLink();

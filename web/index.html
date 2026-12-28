@@ -26,6 +26,13 @@
     </div>
   </header>
   <main>
+    <details id="nas-link" class="panel" hidden>
+      <summary><strong>NAS 网络</strong> <span id="link-state"></span></summary>
+      <p id="link-stats"></p>
+      <h2>链路事件</h2>
+      <p>每 15 秒探测两台路由器的 TCP 80 端口。保留 14 天采样，显示最近 30 条变化。</p>
+      <ol id="link-events"></ol>
+    </details>
     <section id="ai-view" hidden aria-labelledby="ai-title">
       <div class="heading">
         <div><h1 id="ai-title">AI 节点</h1><p id="ai-summary"></p></div>
@@ -82,7 +89,7 @@
       <span id="range-error" role="status"></span>
     </form>
     <div id="error" class="notice" role="status" hidden></div>
-    <section id="gcp-egress" class="gcp-egress" aria-label="GCP 节点月度出站额度" hidden></section>
+    <section id="gcp-egress" class="gcp-egress" aria-label="GCP 节点时段流量与月度出站额度" hidden></section>
     <section class="overview" aria-label="流量分布">
       <article class="panel trend">
         <header>

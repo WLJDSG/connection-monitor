@@ -73,6 +73,27 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(a["routes"][key] + b["routes"][key], value)
         self.assertEqual(data["rankings"]["node"][0]["upload"], 11)
 
+    def test_custom_spanning_connections(self):
+        end = 1999995000
+        for i, (a,b) in enumerate([(-8000,-7000),(-100,299),(-60,300),(10,450),(20,40)]):
+            self.record(end+a, dict(self.item,id=str(i)))
+            self.record(end+b, dict(self.item,id=str(i)))
+            self.record(end+b+1)
+        data = app.dashboard({"from":[str(end-9000)], "to":[str(end)], "status":["ended"]})
+        self.assertEqual(data["total"], 3)
+        self.assertEqual({r["id"] for r in data["rows"]}, {"0","1","2"})
+
+    def test_initial_page(self):
+        html = app.initial_page("test").decode()
+        self.assertIn('"presets":{"1":', html)
+        self.assertIn('"168":', html)
+        self.assertNotIn('src="/app.js"', html)
+        self.assertEqual(html.count('nonce="test"'), 3)
+        with patch.object(app, "dashboard_response", return_value={"label":"</script><img src=x>"}):
+            html = app.initial_page("test").decode()
+            self.assertNotIn("</script><img", html)
+            self.assertIn(r"\u003c/script>", html)
+
     def test_idle_and_restart(self):
         self.record(1999990000, self.item)
         self.record(1999991000, self.item)

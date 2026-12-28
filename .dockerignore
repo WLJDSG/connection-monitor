@@ -1,5 +1,6 @@
 *
 !app.py
+!nas_link.py
 !services.py
 !main_router.py
 !dhcp_leases.py
