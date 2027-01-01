@@ -1,6 +1,6 @@
 [package]
 name = "flow"
-version = "2.1.1"
+version = "2.1.2"
 edition = "2021"
 description = "Flow connection monitor, OpenClash policy manager, mTLS sync receiver, NAS link recorder, and scheduled notifiers"
 

@@ -20,6 +20,8 @@ pub struct ServerSpec {
     pub region: String,
     pub ip: String,
     pub connect_host: Option<String>,
+    pub use_domain_directly: bool,
+    pub port: u16,
     pub role: String,
     pub user: String,
     pub free_gib: f64,
@@ -28,6 +30,14 @@ pub struct ServerSpec {
 }
 
 pub fn default_servers() -> Vec<ServerSpec> {
+    let us_port = std::env::var("GCP_US_SSH_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(22);
+    let tw_port = std::env::var("GCP_TW_SSH_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20022);
     vec![
         ServerSpec {
             id: "us".into(),
@@ -35,7 +45,9 @@ pub fn default_servers() -> Vec<ServerSpec> {
             host: "vpn-us-west1".into(),
             region: "us-west1".into(),
             ip: "35.212.197.36".into(),
-            connect_host: Some("us.hhdks.top".into()),
+            connect_host: Some("wlj-us-west1.duckdns.org".into()),
+            use_domain_directly: true,
+            port: us_port,
             role: "VPN / AI 独享出口".into(),
             user: "gcpuser".into(),
             free_gib: 200.0,
@@ -45,10 +57,12 @@ pub fn default_servers() -> Vec<ServerSpec> {
         ServerSpec {
             id: "tw".into(),
             name: "台湾节点".into(),
-            host: "test-tw".into(),
+            host: "gateway-tw".into(),
             region: "asia-east1".into(),
             ip: "35.206.206.221".into(),
             connect_host: Some("hhdks.top".into()),
+            use_domain_directly: false,
+            port: tw_port,
             role: "OneBoard 中继 / 远程入口".into(),
             user: "gcpuser".into(),
             free_gib: 200.0,
@@ -288,7 +302,15 @@ fn resolve_target(server: &ServerSpec) -> (String, String) {
             }
         }
     }
-    (resolved_ip.clone(), resolved_ip)
+    let target = if server.use_domain_directly {
+        server
+            .connect_host
+            .clone()
+            .unwrap_or_else(|| resolved_ip.clone())
+    } else {
+        resolved_ip.clone()
+    };
+    (target, resolved_ip)
 }
 
 fn query_server(
@@ -301,12 +323,15 @@ fn query_server(
     let mut view = server.clone();
     view.ip = resolved_ip;
 
+    let port_str = view.port.to_string();
     let mut last_error = String::new();
     for attempt in 0..2 {
         let out = Command::new("ssh")
             .args([
                 "-i",
                 key_path,
+                "-p",
+                &port_str,
                 "-o",
                 "BatchMode=yes",
                 "-o",
