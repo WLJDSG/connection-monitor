@@ -1,6 +1,6 @@
 [package]
 name = "flow"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "Flow connection monitor, OpenClash policy manager, mTLS sync receiver, NAS link recorder, and scheduled notifiers"
 
@@ -21,6 +21,7 @@ ipnet = "2"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "blocking"] }
+ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rustls-pemfile = "2"
@@ -36,6 +37,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 urlencoding = "2"
+x509-parser = "0.16"
 
 [dev-dependencies]
 tempfile = "3"

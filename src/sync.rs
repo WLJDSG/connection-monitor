@@ -1,9 +1,11 @@
 use crate::util::atomic_write;
+use ring::signature as ring_sig;
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{DigitallySignedStruct, DistinguishedName, Error as TlsError, RootCertStore, ServerConfig, SignatureScheme};
+use x509_parser::prelude::{FromDer, X509Certificate};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
@@ -24,6 +26,32 @@ struct PinnedOrWebPkiVerifier {
     webpki: Arc<dyn ClientCertVerifier>,
     pinned_certs: Vec<Vec<u8>>,
     subjects: Vec<DistinguishedName>,
+}
+
+fn verify_cert_sig_with_ring(
+    message: &[u8],
+    cert: &CertificateDer<'_>,
+    dss: &DigitallySignedStruct,
+) -> Result<HandshakeSignatureValid, TlsError> {
+    let (_, parsed) = X509Certificate::from_der(cert.as_ref())
+        .map_err(|_| TlsError::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+    let key_bytes = parsed.public_key().subject_public_key.data.as_ref();
+    let alg: &dyn ring_sig::VerificationAlgorithm = match dss.scheme {
+        SignatureScheme::RSA_PSS_SHA256 => &ring_sig::RSA_PSS_2048_8192_SHA256,
+        SignatureScheme::RSA_PSS_SHA384 => &ring_sig::RSA_PSS_2048_8192_SHA384,
+        SignatureScheme::RSA_PSS_SHA512 => &ring_sig::RSA_PSS_2048_8192_SHA512,
+        SignatureScheme::RSA_PKCS1_SHA256 => &ring_sig::RSA_PKCS1_2048_8192_SHA256,
+        SignatureScheme::RSA_PKCS1_SHA384 => &ring_sig::RSA_PKCS1_2048_8192_SHA384,
+        SignatureScheme::RSA_PKCS1_SHA512 => &ring_sig::RSA_PKCS1_2048_8192_SHA512,
+        SignatureScheme::ECDSA_NISTP256_SHA256 => &ring_sig::ECDSA_P256_SHA256_ASN1,
+        SignatureScheme::ECDSA_NISTP384_SHA384 => &ring_sig::ECDSA_P384_SHA384_ASN1,
+        SignatureScheme::ED25519 => &ring_sig::ED25519,
+        _ => return Err(TlsError::InvalidCertificate(rustls::CertificateError::BadSignature)),
+    };
+    ring_sig::UnparsedPublicKey::new(alg, key_bytes)
+        .verify(message, dss.signature())
+        .map(|()| HandshakeSignatureValid::assertion())
+        .map_err(|_| TlsError::InvalidCertificate(rustls::CertificateError::BadSignature))
 }
 
 impl ClientCertVerifier for PinnedOrWebPkiVerifier {
@@ -49,6 +77,9 @@ impl ClientCertVerifier for PinnedOrWebPkiVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
+        if self.pinned_certs.iter().any(|c| c.as_slice() == cert.as_ref()) {
+            return verify_cert_sig_with_ring(message, cert, dss);
+        }
         self.webpki.verify_tls12_signature(message, cert, dss)
     }
 
@@ -58,6 +89,9 @@ impl ClientCertVerifier for PinnedOrWebPkiVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
+        if self.pinned_certs.iter().any(|c| c.as_slice() == cert.as_ref()) {
+            return verify_cert_sig_with_ring(message, cert, dss);
+        }
         self.webpki.verify_tls13_signature(message, cert, dss)
     }
 
@@ -280,8 +314,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let acceptor = acceptor.clone();
         let root = root.clone();
         tokio::spawn(async move {
-            if let Ok(Ok(tls_stream)) = timeout(Duration::from_secs(8), acceptor.accept(tcp)).await {
-                handle_conn(tls_stream, root).await;
+            match timeout(Duration::from_secs(8), acceptor.accept(tcp)).await {
+                Ok(Ok(tls_stream)) => handle_conn(tls_stream, root).await,
+                Ok(Err(e)) => tracing::warn!("flow-sync mTLS accept error: {e}"),
+                Err(_) => tracing::warn!("flow-sync mTLS accept timeout"),
             }
         });
     }
