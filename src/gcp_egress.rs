@@ -317,6 +317,8 @@ fn query_server(
                 "ServerAliveCountMax=2",
                 "-o",
                 "StrictHostKeyChecking=accept-new",
+                "-o",
+                "UserKnownHostsFile=/tmp/gcp_known_hosts",
                 &format!("{}@{target}", view.user),
             ])
             .output();
