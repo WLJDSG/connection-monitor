@@ -47,8 +47,8 @@ pub fn default_servers() -> Vec<ServerSpec> {
             name: "台湾节点".into(),
             host: "test-tw".into(),
             region: "asia-east1".into(),
-            ip: "35.206.232.29".into(),
-            connect_host: None,
+            ip: "35.206.206.221".into(),
+            connect_host: Some("hhdks.top".into()),
             role: "OneBoard 中继 / 远程入口".into(),
             user: "gcpuser".into(),
             free_gib: 200.0,
@@ -250,26 +250,45 @@ pub fn make_offline_entry(
     })
 }
 
+fn resolve_via_doh(hostname: &str) -> Option<String> {
+    let client = Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
+    let url = format!("https://223.5.5.5/resolve?name={hostname}&type=A");
+    let val: Value = client.get(&url).send().ok()?.json().ok()?;
+    for ans in val.get("Answer")?.as_array()? {
+        let cand = ans.get("data")?.as_str()?.trim();
+        if let Ok(IpAddr::V4(v4)) = cand.parse::<IpAddr>() {
+            let octs = v4.octets();
+            let is_private_or_fake = v4.is_private()
+                || v4.is_loopback()
+                || (octs[0] == 198 && (octs[1] == 18 || octs[1] == 19));
+            if !is_private_or_fake {
+                return Some(v4.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn resolve_target(server: &ServerSpec) -> (String, String) {
-    let target = server
-        .connect_host
-        .clone()
-        .unwrap_or_else(|| server.ip.clone());
     let mut resolved_ip = server.ip.clone();
     if let Some(ch) = &server.connect_host {
-        if let Ok(mut addrs) = format!("{ch}:22").to_socket_addrs() {
+        if let Some(doh_ip) = resolve_via_doh(ch) {
+            resolved_ip = doh_ip;
+        } else if let Ok(mut addrs) = format!("{ch}:22").to_socket_addrs() {
             if let Some(sock) = addrs.next() {
                 if let IpAddr::V4(v4) = sock.ip() {
                     let octs = v4.octets();
-                    let is_fake_ip = octs[0] == 198 && (octs[1] == 18 || octs[1] == 19);
-                    if !is_fake_ip {
+                    let is_fake_or_private = v4.is_private()
+                        || v4.is_loopback()
+                        || (octs[0] == 198 && (octs[1] == 18 || octs[1] == 19));
+                    if !is_fake_or_private {
                         resolved_ip = v4.to_string();
                     }
                 }
             }
         }
     }
-    (target, resolved_ip)
+    (resolved_ip.clone(), resolved_ip)
 }
 
 fn query_server(
