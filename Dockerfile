@@ -1,11 +1,24 @@
-FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2
+# syntax=docker/dockerfile:1
+
+FROM rust:1-slim-bookworm AS builder
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates tzdata openssh-client curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app /data \
+    && chown 65532:65532 /data
+
 WORKDIR /app
-RUN mkdir -p /data && chown 65532:65532 /data
-RUN pip install --no-cache-dir --no-deps --target=/app PyYAML==6.0.3
-COPY nas_link.py router_flow.py anytls.py ai_routes.py app.py services.py main_router.py dhcp_leases.py device_identity.py miwifi_auth.py .
-COPY web/ web/
-RUN chmod 0755 /app /app/web && chmod 0644 /app/nas_link.py /app/anytls.py /app/router_flow.py /app/ai_routes.py /app/app.py /app/services.py /app/main_router.py /app/dhcp_leases.py /app/device_identity.py /app/miwifi_auth.py /app/web/*
+COPY --from=builder /build/target/release/flow /usr/local/bin/flow
+COPY web/ /app/web/
+RUN chmod 0755 /usr/local/bin/flow /app /app/web && chmod 0644 /app/web/*
+
 USER 65532:65532
 EXPOSE 8080
-CMD ["python", "-S", "/app/app.py"]
+ENTRYPOINT ["/usr/local/bin/flow"]
+CMD ["monitor"]

@@ -14,12 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Run offline checks
+      - name: Run Rust unit tests & frontend check
         run: |
-          python3 -m venv "$RUNNER_TEMP/checks"
-          source "$RUNNER_TEMP/checks/bin/activate"
-          python3 -m pip install --no-deps PyYAML==6.0.3
-          python3 -m unittest -v test_monitor test_ai_routes test_router_flow test_dhcp_leases test_gcp_egress test_nas_link
+          cargo test --locked
           node --check web/app.js
       - uses: docker/setup-qemu-action@v3
         with:
@@ -60,7 +57,8 @@ jobs:
               -e MIHOMO_URL=http://127.0.0.1:9 \
               -e MIHOMO_SECRET_FILE=/tmp/test-secret \
               -e WEB_PASSWORD_FILE=/tmp/test-secret \
-              "$IMAGE:$VERSION" sh -ec 'printf test > /tmp/test-secret; exec python -S /app/app.py'
+              --entrypoint sh \
+              "$IMAGE:$VERSION" -ec 'printf test > /tmp/test-secret; exec /usr/local/bin/flow monitor'
             if ! curl --fail --silent --show-error --retry 20 --retry-all-errors \
                 --retry-delay 1 --max-time 2 http://127.0.0.1:8127/health; then
               docker logs monitor-smoke
